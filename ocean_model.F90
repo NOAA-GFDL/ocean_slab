@@ -1,3 +1,58 @@
+! TK: modified to run mixed layer experiments with either qflux restoring
+!       and/or qflux adjustment based on a previous qflux restoring run.
+!
+!     Added do_restore_sst, do_qflux_adj namelist parameters.  
+!
+!     If do_restore_sst is true, read in the observed sst 
+!        appropriate to current point in seasonal cycle. 
+!        Compute the heat flux restoring term for the time period.
+!        Add this term to the atm-ocean heat flux.
+!
+!     If do_qflux_adj is true, read in the qflux adjustment 
+!        appropriate to current point in seasonal cycle. 
+!        Add this term to the atm-ocean heat flux.
+!        Updated name of qflux_adjustment input file 11/01/01.
+!
+!       Note: Avoid resetting the SST/seaice with climatology, since these
+!           are now computed.  (i.e., spec_ice should be false)
+!
+!     TK  11/15/01
+!     TK   3/07/02   Adapted to galway code, leaving out warm_restore code.
+!     TK   7/31/02   Adapted to havana code (minor updates)
+!     TK  11/25/02   Modify get_heat_flux_adjust routine to extract 
+!                    data onto local grid rather than interpolate.  
+!                    (Also requires some mods to update_ocean_model.)
+!     TK   3/26/03   Modified branch code (qflux_tk ocean_mixed_layer)
+!                    to be compatible with the default ocean_model.f90
+!                    pre-Inchon "latest" version of ocean_model.f90 
+!                    which uses data override.  That version was checked out
+!                    using:  cvs co -r latest fms_spectral_mixed_layer.
+!
+!     TK   4/3/03    Added get_sea_surface routine directly to this
+!                    module for use with the ocean_model.  Then
+!                    data override will input data on the ocean
+!                    grid with no conflict...
+!
+!     TK   4/14/03   Modified get_heat_flux_adj subroutine to work
+!                    with data override.
+!
+!     TK   4/15/03   Updated model to be compatible with default
+!                    inchon code.  
+!                    Used inchon ocean_mixed_layer/ocean_model.f90
+!                    as basis for this...
+! 
+!     TK   7/24/03   Code clean-up and documentation.  Subroutine
+!                    get_heat_flux_adj was made not public.
+!                    Added xml comments.  Removed extra mlcp definition
+!                    statement.  Changed default mixed layer depth
+!                    to 50 meters.  None of these should change answers
+!                    and did not in a 1-year test run of the
+!                    AM2p12.7_Res run (checksums).
+!
+!     TK   9/10/03   Added boolean module_is_initialized and 
+!                    associated tests to bring up to FMS specs.
+!                    Should not change answers.   
+!
 module ocean_model_mod
 
   use    constants_mod, only:  Tfreeze, hlv, hlf, pi
@@ -18,7 +73,61 @@ module ocean_model_mod
 
   use diag_manager_mod, only: diag_axis_init, register_diag_field, send_data
 
-  use ice_spec_mod,     only: get_sea_surface
+!   TK Mod: do not use ice_spec version of get_sea_surface in the
+!      ocean model.  It has its own version (for data override).
+!!  use ice_spec_mod,     only: get_sea_surface
+
+
+! TK added this use statement, needed in local get_sea_surface routine...
+  use data_override_mod,only: data_override
+
+! <CONTACT EMAIL="Tom.Knutson@noaa.gov">
+!   Tom Knutson
+! </CONTACT>
+
+! <OVERVIEW>
+!   This is a slab-type ocean model.  It is the primary means
+!      of determining the equilibrium climate sensitivity 
+!      of an atmosphere/land/sea-ice model.
+! </OVERVIEW>
+
+! <DESCRIPTION>
+!   This is a slab-type ocean model, sometimes referred to as
+!      as a qflux-adjusted mixed-layer model.  It is a very
+!      simple ocean model consisting of a single motionless 
+!      layer without advection or diffusion, but possibly 
+!      including sea ice.  This type of model is the 
+!      primary tool used to determine the equilibrium climate 
+!      sensitivity of an atmosphere/land/sea-ice model.
+!
+!   The model is designed to run in 3 stages:  restoring
+!      mode, qflux-adjusted control run mode, and perturbation
+!      experiment mode.  The model can also be run in 
+!      "free mode" with no restoring or qflux adjustments,
+!      although this is normally not done.  It can also
+!      be run in various other combinations such as qflux-adjusted
+!      with further restoring although this is also not 
+!      normally done.
+!
+!   Note that the sea-ice model is an integral part of the slab-ocean 
+!      model although that code exists elsewhere (in the SIS part of 
+!      FMS).  Care should be taken that the ice restoring fluxes 
+!      archived by the sea-ice model during the restoring phase 
+!      are added to the sst restoring fluxes archived by this
+!      model during the restoring phase in order to determine 
+!      the total qflux adjustment field.  Similarly any ice-lid fluxes
+!      archived in the control experiment by the ice model
+!      should be added to the control run qflux adjustment field
+!      to obtain the final qflux adjustment field used 
+!      for a perturbation experiment (without a lid).  More 
+!      discussion of these topics is provided in the postscript 
+!      documentation for the model (in preparation).
+!
+!
+!   <LINK SRC="http://www.gfdl.noaa.gov/~tk/Slab_Model_Documentation.htm"> Click here for additional documentation </LINK>
+! </DESCRIPTION>
+
+
 
   implicit none
   include 'netcdf.inc'
@@ -29,64 +138,140 @@ module ocean_model_mod
 
   public :: ocean_model_init, ocean_model_end, update_ocean_model, ocean_data_type, &
             read_ice_ocean_boundary, write_ice_ocean_boundary,                      &
-            init_default_ice_ocean_boundary
+            init_default_ice_ocean_boundary                                        
+!            get_heat_flux_adj        ! TK Mod (make not public) 7/24/03
 
 !-----------------------------------------------------------------------
-character(len=128), parameter :: version = '$Id: ocean_model.F90,v 1.4 2003/04/09 21:11:32 fms Exp $'
-character(len=128), parameter :: tagname = '$Name: inchon $'
+character(len=128), parameter :: version = '$Id: ocean_model.F90,v 10.0 2003/10/24 22:01:12 fms Exp $'
+character(len=128), parameter :: tagname = '$Name: jakarta $'
 
+! <PUBLICTYPE>
   type ocean_data_type
      type(domain2D) :: Domain
 
-     real, pointer, dimension(:,:) :: t_surf, s_surf, sea_lev, &
-          frazil, u_surf, v_surf
+     real, pointer, dimension(:,:) :: &
+          t_surf =>NULL(), &      !  mixed layer temperature
+          s_surf =>NULL(), &      !  mixed layer salinity (a constant at present in this model)
+          sea_lev =>NULL(), &     !  sea level (Not used in Mixed layer model)
+          frazil =>NULL(), &      !  energy flux of frazil formation.
+                                  !     unit:  when divided by dt_ocean, unit is W/m2
+          u_surf =>NULL(), &      !  zonal ocean current (= 0 at present in this model)
+          v_surf =>NULL()         !  meridional ocean current (= 0 at present in this model)
 
-     logical, pointer, dimension(:,:) :: mask
-     type (time_type)                 :: Time, Time_step
-     integer, pointer :: pelist(:)
+     logical, pointer, dimension(:,:) :: mask =>NULL() ! mask is true for ocean points, false for land points
+     type (time_type)                 :: Time, &       ! Current time for model
+                                         Time_step     ! Time step for ocean model
+     integer, pointer :: pelist(:) =>NULL()
      logical :: pe
   end type ocean_data_type
+! </PUBLICTYPE>
+
 !Balaji
-  type, public :: ice_ocean_boundary_type
-     real, dimension(:,:), pointer :: u_flux, v_flux, t_flux, q_flux, salt_flux, lw_flux, sw_flux, lprec, fprec
-     real, dimension(:,:), pointer :: runoff, calving
-     real, dimension(:,:), pointer :: p
-     real, dimension(:,:,:), pointer :: data !collective field for "named" fields above
+
+! <PUBLICTYPE>
+  type, public :: ice_ocean_boundary_type      
+     real, dimension(:,:), pointer :: u_flux =>NULL(), &    ! zonal wind stress (Pa)
+                                      v_flux =>NULL(), &    ! meridional wind stress (Pa)
+                                      t_flux =>NULL(), &    ! sensible heat flux (w/m2)
+                                      q_flux =>NULL(), &    ! specific humidity flux (kg/m2/s)
+                                      salt_flux =>NULL(), & ! salinity flux (kd/m2/s) (Not used in mixed layer model) 
+                                      lw_flux =>NULL(), &   ! net (down-up) longwave flux (W/m2)
+                                      sw_flux =>NULL(), &   ! net (down-up) shortwave flux (W/m2)
+                                      lprec =>NULL(), &     ! mass flux of liquid precipitation (Kg/m2/s)
+                                      fprec =>NULL()        ! mass flux of frozen precipitation (Kg/m2/s)
+     real, dimension(:,:), pointer :: runoff =>NULL(), &    ! mass flux of liquid runoff (Kg/m2/s)
+                                      calving =>NULL()      ! mass flux of frozen runoff (Kg/m2/s)
+
+
+     real, dimension(:,:), pointer :: p =>NULL()   ! pressure on the surface of the ocean (Pa) 
+                                                   ! (Not used in mixed layer model)
+     real, dimension(:,:,:), pointer :: data =>NULL() ! collective field for "named" fields above
      integer :: xtype             !REGRID, REDIST or DIRECT
   end type ice_ocean_boundary_type
+! </PUBLICTYPE>
 
 
   real, allocatable, dimension (:,:) :: geo_lonv, geo_latv, geo_lon, geo_lat
-
   real, allocatable, dimension (:,:  ) :: dum1
   real, allocatable, dimension (:,:,:) :: dum2
-
   integer :: im, jm
   real, allocatable, dimension(:) :: xb1d, yb1d ! 1d global grid for diag_manager
 
   integer :: id_sst, id_hflx, id_swflx, id_lwflx, id_shflx, id_lhflx, &
-       id_snwflx, id_frazil
+       id_snwflx, id_frazil, id_sst_obs
+  integer :: id_qflx_adj, id_qflux_restore_sst, id_net_hflx     ! TK Mod
 
   logical :: sent
   real    :: mlcp
+  logical :: module_is_initialized = .FALSE.
 !
 ! namelist
 !
-  real    :: mixed_layer_depth = 40.
+  real    :: mixed_layer_depth = 50.
   real    :: mixed_layer_salin = 33.333
   integer :: layout(2)=(/0,0/)
+  logical :: do_qflux_adj     = .false.       ! TK mod
+  logical :: do_restore_sst   = .false.       ! TK mod
+  real    :: sst_restore_timescale   =  5.0   ! TK mod; restoring time scale for SST in days
 
-  namelist /ocean_model_nml/ mixed_layer_depth, mixed_layer_salin, layout
+! <NAMELIST NAME="ocean_model_nml">
+!   <DATA NAME="mixed_layer_depth" UNITS="meters"
+!         TYPE="real" DEFAULT="50.0">
+!     Depth of the mixed layer
+!   </DATA>
+!   <DATA NAME="mixed_layer_salin" UNITS="parts per thousand"
+!         TYPE="real" DEFAULT="33.333">
+!     Salinitiy of the mixed layer
+!   </DATA>
+!   <DATA NAME="layout" UNITS=" "
+!         TYPE="integer" DEFAULT="(/0,0/)">
+!     Multiple processor layout variable
+!   </DATA>
+!   <DATA NAME="do_qflux_adj" UNITS=" "
+!         TYPE="logical" DEFAULT=".false.">
+!     Add qflux adjustment to mixed layer tendency equation?
+!   </DATA>
+!   <DATA NAME="do_restore_sst" UNITS=" "
+!         TYPE="logical" DEFAULT=".false.">
+!     Restore mixed layer temperature toward observed SST?
+!   </DATA>
+!   <DATA NAME="sst_restore_timescale" UNITS="days"
+!         TYPE="real" DEFAULT="5.0.">
+!     Time scale for mixed layer temperature restoring (if used)
+!   </DATA>
+! </NAMELIST>
+
+  namelist /ocean_model_nml/ mixed_layer_depth, mixed_layer_salin, layout, &
+                             do_qflux_adj, do_restore_sst, sst_restore_timescale  ! TK Mod
 
 !-----------------------------------------------------------------------
 !-------- mpp domain2d types ---------
 
 contains
 
+! <SUBROUTINE NAME="ocean_model_init">
+
+!   <OVERVIEW>
+!     This initializes the ocean model
+!   </OVERVIEW>
+
+!   <DESCRIPTION>
+!     The ocean model is initialized by reading namelist, 
+!      reading in restart data, setting up variables and domains,
+!      etc.
+!   </DESCRIPTION>
+
+
+! <PUBLICROUTINE>
   subroutine ocean_model_init (Ocean, Time_init, Time, Time_step)
 
-    type (ocean_data_type), intent(inout) :: Ocean
-    type (time_type), intent(in) :: Time_init, Time, Time_step
+    type (ocean_data_type), &
+         intent(inout) :: Ocean     ! Ocean definition variable
+    type (time_type), intent(in) :: &
+         Time_init, &               ! Initial time (currently not used by routine)
+         Time,      &               ! Current time
+         Time_step                  ! Time step of ocean model
+! </PUBLICROUTINE>
 
     real, allocatable, dimension(:,:) :: rmask
     integer :: unit, ierr, io
@@ -94,6 +279,8 @@ contains
     integer :: rcode, ncid, varid, dims(4), start(4), nread(4)
     character(len=80) :: domainname
 
+    module_is_initialized = .TRUE.
+    
     Ocean%Time      = Time
     Ocean%Time_step = Time_step
 !
@@ -113,9 +300,15 @@ contains
     if ( mpp_pe() == mpp_root_pe() ) write (stdlog(), nml=ocean_model_nml)
 
     rcode = nf_open('INPUT/grid_spec.nc',0,ncid)
+!   <ERROR MSG="cannot open INPUT/grid_spec.nc" STATUS="FATAL">
+!     Grid specification file could not be opened.
+!   </ERROR>
     if (rcode/=0) call error_mesg ('ocean_model_mod', &
          'cannot open INPUT/grid_spec.nc', FATAL)
     rcode = nf_inq_varid(ncid, 'wet', varid)
+!   <ERROR MSG="cannot find wet on INPUT/grid_spec.nc" STATUS="FATAL">
+!     The wet field could not be located on the grid specification file.
+!   </ERROR>
     if (rcode/=0) call error_mesg ('ocean_model_mod', &
          'cannot find wet on INPUT/grid_spec.nc', FATAL)
     rcode = nf_inq_vardimid(ncid, varid, dims)
@@ -149,10 +342,16 @@ contains
     nread(1) = im+1;
     nread(2) = jm+1;
     rcode = nf_inq_varid(ncid, 'geo_lonc', varid)
+!   <ERROR MSG="cannot find geo_lonc on INPUT/grid_spec.nc" STATUS="FATAL">
+!     The geo_lonc field could not be located on the grid specification file.
+!   </ERROR>
     if (rcode/=0) call error_mesg ('ocean_model_mod', &
          'cannot find geo_lonc on INPUT/grid_spec.nc', FATAL)
     rcode = nf_get_vara_double(ncid, varid, start, nread, geo_lonv)
     rcode = nf_inq_varid(ncid, 'geo_latc', varid)
+!   <ERROR MSG="cannot find geo_latc on INPUT/grid_spec.nc" STATUS="FATAL">
+!     The geo_latc field could not be located on the grid specification file.
+!   </ERROR>
     if (rcode/=0) call error_mesg ('ocean_model_mod', &
          'cannot find geo_latc on INPUT/grid_spec.nc', FATAL)
     rcode = nf_get_vara_double(ncid, varid, start, nread, geo_latv)
@@ -219,19 +418,60 @@ contains
     call ocean_diagnostics (Ocean, Ocean%Time)
 
   end subroutine ocean_model_init
+! </SUBROUTINE>
 
+
+! <SUBROUTINE NAME="update_ocean_model">
+
+!   <OVERVIEW>
+!     The main time-stepping routine for the mixed layer ocean model
+!   </OVERVIEW>
+
+!   <DESCRIPTION>
+!     The mixed layer ocean model is integrated forward for
+!      one ocean time step according to the following key set of 
+!      equations:
+!
+!     hflx = Ice_boundary%sw_flux + Ice_boundary%lw_flux - &
+!             (Ice_boundary%fprec+Ice_boundary%calving)*hlf - Ice_boundary%t_flux - Ice_boundary%q_flux*hlv
+!
+!     net_hflx(:,:) = hflx(:,:) + qflux_adj(:,:) + qflux_restore_sst(:,:)
+!
+!     Ocean%t_surf = Ocean%t_surf + dt_ocean * net_hflx/mlcp
+!
+!   </DESCRIPTION>
+
+
+! <PUBLICROUTINE>
   subroutine update_ocean_model( Ice_boundary, Ocean, &
        ocean_seg_start, ocean_seg_end, num_ocean_calls )
 
-    type(ice_ocean_boundary_type), intent(in) :: Ice_boundary
-    type (ocean_data_type), intent(inout) :: Ocean
-    logical, intent(in), optional :: ocean_seg_start, ocean_seg_end
-    integer ,intent(in), optional :: num_ocean_calls
+    type(ice_ocean_boundary_type), intent(in) :: &
+               Ice_boundary  ! Variable with fields for communication 
+                             ! from ice to the ocean
+    type (ocean_data_type), intent(inout) :: &
+               Ocean         ! Ocean definition variable 
+    logical, intent(in), optional :: &
+               ocean_seg_start, &  ! currently unused placeholder parameter 
+               ocean_seg_end       ! currently unused placeholder parameter
+    integer ,intent(in), optional :: &
+               num_ocean_calls     ! currently unused placeholder parameter
+! </PUBLICROUTINE>
 
+    integer :: is, ie, js, je
 
     real, dimension(size(Ocean%mask,1),size(Ocean%mask,2)) :: sst, hflx
+    real, dimension(size(Ocean%mask,1),size(Ocean%mask,2)) :: qflux_restore_sst, & ! TK mod  
+                                                              qflux_adj, net_hflx  ! TK Mod
     real    :: dt_ocean
     integer :: dy, sc
+    
+!Check if ocean_model has been initialized:
+    if ( .NOT. module_is_initialized ) &
+!   <ERROR MSG="Slab ocean_model not correctly initialized." STATUS="FATAL">
+!     The slab or mixed-layer type ocean model was not correctly initialized.
+!   </ERROR>
+        call error_mesg( 'update_ocean_model', 'Slab ocean_model not correctly initialized.', FATAL )
 
 !check if required boundary fields have been initialized
     if( .NOT.ASSOCIATED(Ice_boundary%sw_flux) .OR. &
@@ -240,18 +480,84 @@ contains
         .NOT.ASSOCIATED(Ice_boundary%calving) .OR. &
         .NOT.ASSOCIATED(Ice_boundary%t_flux)  .OR. &
         .NOT.ASSOCIATED(Ice_boundary%q_flux) ) &
+!   <ERROR MSG="Ice_ocean_boundary not correctly initialized." STATUS="FATAL">
+!     The Ice_ocean_boundary variable was not correctly initialized.
+!   </ERROR>
          call error_mesg( 'Update_ocean_model', 'Ice_ocean_boundary not correctly initialized.', FATAL )
     Ocean%Time = Ocean%Time + Ocean%Time_step
 
     call get_time(Ocean%Time_step,sc,dy)
     dt_ocean = 86400*dy + sc
     hflx = 0.0
-    mlcp = 4e6*mixed_layer_depth
-    where (Ocean%mask)
-        hflx = Ice_boundary%sw_flux + Ice_boundary%lw_flux - &
+    net_hflx = 0.0   ! TK Mod
+!    mlcp = 4e6*mixed_layer_depth   TK Mod: removed extra statement.
+
+
+!   TK Mods to implement qflux adjusted or restoring mixed layer models
+
+
+!   Original Galway Code (next 5 lines) for reference
+!    where (Ocean%mask)
+!        hflx = Ice_boundary%sw_flux + Ice_boundary%lw_flux - &
+!             (Ice_boundary%fprec+Ice_boundary%calving)*hlf - Ice_boundary%t_flux - Ice_boundary%q_flux*hlv
+!        Ocean%t_surf = Ocean%t_surf + dt_ocean*hflx/mlcp
+!    end where
+
+  
+  call get_sea_surface(Ocean%Time, sst, dum2, dum1)
+
+  if (id_sst_obs    > 0) &
+       sent = send_data(id_sst_obs, sst, Ocean%Time, mask=Ocean%mask)
+      
+  qflux_restore_sst(:,:) = 0.0
+  if (do_restore_sst) then
+     
+  !  Find the heat flux restoring term (qflux_restore_sst) due to sst restoring.  
+  !  The qflux_restore_sst values are saved for use in later flux adjusted runs.
+  !  To find the sst restoring, use the observed sst for the date (stored in
+  !  sst, which has a dual role in this routine).
+    
+     where (Ocean%mask)
+        qflux_restore_sst = (sst - Ocean%t_surf) &
+                               * mlcp / (sst_restore_timescale * 86400)                  
+     end where
+  end if    
+
+  if (do_qflux_adj) then
+  
+  !   Find the current climatological heat flux adjustment (qflux_adj).  
+  !   The qflux_adj can be added to the heat flux to find the net
+  !   heat flux anomaly into the mixed layer for the coupled mixed layer expt.
+  
+  !   Note that any ice model contributions need to be added in, which
+  !   is handled in an off-line calculation to derive the final qflux
+  !   adjustment.  These include ice restoring and ice lid contributions.
+
+  !  Obtain indices for local array:
+     call mpp_get_compute_domain( Ocean%Domain, is, ie, js, je )
+
+     call get_heat_flux_adj (Ocean%Time, qflux_adj)       
+
+  else
+     qflux_adj = 0.0
+  end if    
+    
+  where (Ocean%mask)
+
+! <PUBLICCOMMENT>
+! The following are some key equations for this model:
+     
+     hflx = Ice_boundary%sw_flux + Ice_boundary%lw_flux - &
              (Ice_boundary%fprec+Ice_boundary%calving)*hlf - Ice_boundary%t_flux - Ice_boundary%q_flux*hlv
-        Ocean%t_surf = Ocean%t_surf + dt_ocean*hflx/mlcp
-    end where
+
+     net_hflx(:,:) = hflx(:,:) + qflux_adj(:,:) + qflux_restore_sst(:,:)
+
+     Ocean%t_surf = Ocean%t_surf + dt_ocean*net_hflx/mlcp
+     
+! </PUBLICCOMMENT>     
+  end where
+
+!   End of TK Mods Section
 
     where (Ocean%mask .and. Ocean%t_surf < Tfreeze-0.054*mixed_layer_salin)
         Ocean%frazil = (Tfreeze-0.054*mixed_layer_salin-Ocean%t_surf)*mlcp
@@ -282,11 +588,44 @@ contains
          sent = send_data(id_frazil, Ocean%frazil/dt_ocean, Ocean%Time, &
          mask=Ocean%mask)
 
-  end subroutine update_ocean_model
+! TK mods
+    if (do_qflux_adj) then
+      if (id_qflx_adj   > 0) &
+         sent = send_data(id_qflx_adj, qflux_adj, Ocean%Time, mask=Ocean%mask)
+    end if      
+   
+    if (do_restore_sst) then
+      if (id_qflux_restore_sst   > 0) &
+         sent = send_data(id_qflux_restore_sst, qflux_restore_sst, Ocean%Time, mask=Ocean%mask)
+    end if      
+   
+    if (do_qflux_adj .or. do_restore_sst) then
+      if (id_net_hflx   > 0) &
+         sent = send_data(id_net_hflx, net_hflx, Ocean%Time, mask=Ocean%mask)
+    end if      
 
+  end subroutine update_ocean_model
+! </SUBROUTINE>
+
+! <SUBROUTINE NAME="ocean_model_end">
+
+!   <OVERVIEW>
+!     End of integration routine for the mixed layer ocean model
+!   </OVERVIEW>
+
+!   <DESCRIPTION>
+!     This routine writes and closes the restart file and is
+!     called at the end of a model run on the system.
+
+!   </DESCRIPTION>
+
+
+! <PUBLICROUTINE>
   subroutine ocean_model_end (Ocean)
 
-    type (ocean_data_type), intent(in) :: Ocean
+    type (ocean_data_type), intent(in) :: &
+                     Ocean        ! Ocean definition variable
+! </PUBLICROUTINE>
     integer :: yr, mo, dy, hr, mn, sc
 
     integer :: unit
@@ -302,8 +641,10 @@ contains
     call write_data ( unit, Ocean%frazil )
 
     call close_file (unit)
-
+    module_is_initialized = .FALSE.
+    
   end subroutine ocean_model_end
+! </SUBROUTINE>
 
   subroutine ocean_diagnostics (Ocean, Time)
     type (ocean_data_type), intent(in) :: Ocean
@@ -345,49 +686,201 @@ contains
     id_frazil = register_diag_field('ocean_model','FRAZIL'  ,(/id_xt,id_yt/), &
          Time, 'frazil', 'W/m^2', &
          missing_value=1.e10)
+
+!   TK mods
+    if (do_restore_sst) then
+         id_qflux_restore_sst = register_diag_field('ocean_model', &
+         'QFLX_RESTORE_SST',(/id_xt,id_yt/), &
+         Time, 'surface heat flux for SST restoring',  'W/m^2', &
+         missing_value=1.e10)
+    end if      
+
+    if (do_qflux_adj) then
+         id_qflx_adj = register_diag_field('ocean_model', &
+         'QFLUX_ADJ',(/id_xt,id_yt/), &
+         Time, 'surface heat flux adjustment',  'W/m^2', &
+         missing_value=1.e10)
+    end if                          
+
+    if (do_qflux_adj .or. do_restore_sst) then
+         id_net_hflx = register_diag_field('ocean_model', &
+         'NET_HFLX',(/id_xt,id_yt/), &
+         Time, 'net heat flux into mixed layer after adjustments',  &
+         'W/m^2', missing_value=1.e10)
+    end if                          
+
   end subroutine ocean_diagnostics
 
-!#######################################################################
+! <SUBROUTINE NAME="read_ice_ocean_boundary">
+
+!   <OVERVIEW>
 ! This ocean_model doesn't support concurrent runs,
 ! so this routine should never be called. This is a dummy routine.
+!   </OVERVIEW>
+
+!   <DESCRIPTION>
+! This ocean_model doesn't support concurrent runs,
+! so this routine should never be called. This is a dummy routine.
+
+!   </DESCRIPTION>
+
+
+! <PUBLICROUTINE>
+
   subroutine read_ice_ocean_boundary(file_name,iob,Ocean)
 
     character(LEN=*),             intent(IN)    :: file_name  
     type(ice_ocean_boundary_type),intent(INOUT) :: iob
     type(ocean_data_type),        intent(IN)    :: Ocean
+! </PUBLICROUTINE>
 
-    call error_mesg('ocean_model_mod', 'ocean_mixed_layer model can not run concurrently', &
+!   <ERROR MSG="ocean_mixed_layer model cannot run concurrently." STATUS="FATAL">
+!     The ocean_mixed_layer model is not coded to run concurrently at present.
+!   </ERROR>
+    call error_mesg('ocean_model_mod', 'ocean_mixed_layer model cannot run concurrently', &
                     FATAL )
     return
 
   end subroutine read_ice_ocean_boundary
+! </SUBROUTINE>
 
-!#######################################################################
+! <SUBROUTINE NAME="read_ice_ocean_boundary">
+
+!   <OVERVIEW>
 ! This ocean_model doesn't support concurrent runs,
 ! so this routine should never be called. This is a dummy routine.
+!   </OVERVIEW>
+
+!   <DESCRIPTION>
+! This ocean_model doesn't support concurrent runs,
+! so this routine should never be called. This is a dummy routine.
+
+!   </DESCRIPTION>
+
+
+! <PUBLICROUTINE>
+
   subroutine write_ice_ocean_boundary(file_name,iob,Ocean)
 
     character(LEN=*),             intent(IN) :: file_name  
     type(ice_ocean_boundary_type),intent(IN) :: iob
     type(ocean_data_type),        intent(IN) :: Ocean
+! </PUBLICROUTINE>
 
-    call error_mesg('ocean_model_mod', 'ocean_mixed_layer model can not run concurrently', &
+!   <ERROR MSG="ocean_mixed_layer model cannot run concurrently." STATUS="FATAL">
+!     The ocean_mixed_layer model is not coded to run concurrently at present.
+!   </ERROR>
+    call error_mesg('ocean_model_mod', 'ocean_mixed_layer model cannot run concurrently', &
                     FATAL )
     return
 
   end subroutine write_ice_ocean_boundary
+! </SUBROUTINE>
 
-!#######################################################################
+! <SUBROUTINE NAME="init_default_ice_ocean_boundary">
+
+!   <OVERVIEW>
+! dummy routine
+!   </OVERVIEW>
+
+!   <DESCRIPTION>
+! dummy routine
+!   </DESCRIPTION>
+
+
+! <PUBLICROUTINE>
+
 ! dummy routine
 
   subroutine init_default_ice_ocean_boundary(iob)
 
     type(ice_ocean_boundary_type),intent(INOUT) :: iob
+! </PUBLICROUTINE>
 
     return
 
   end subroutine init_default_ice_ocean_boundary
+! </SUBROUTINE>
 
 !#######################################################################
+
+
+
+!~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~!
+! get_sea_surface - get SST, ice concentration and thickness from data         !
+!~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~!
+subroutine get_sea_surface(time, ts, cn, iceh)
+type (time_type),                         intent(in)  :: time
+real, dimension(:, :),                    intent(out) :: ts
+real, dimension(size(ts,1),size(ts,2),2), intent(out) :: cn
+real, dimension(size(ts,1),size(ts,2)),   intent(out) :: iceh
+
+real, dimension(size(ts,1),size(ts,2))                :: sst, icec
+
+real ::  t_sw_freeze = -1.8
+
+!! TK Comment.  Deleted code associated with mcm_ice namelist 
+!!              parameter that was in ice_spec version.
+!!              It will not be available here...
+!
+
+  icec = 0.0; iceh = 0.0; sst = t_sw_freeze;
+!  TK Mod: change these to ocean grid:
+  call data_override('OCN', 'sic_obs', icec, time)
+  call data_override('OCN', 'sit_obs', iceh, time)
+  call data_override('OCN', 'sst_obs', sst, time)
+!  call data_override('ICE', 'sic_obs', icec, time)
+!  call data_override('ICE', 'sit_obs', iceh, time)
+!  call data_override('ICE', 'sst_obs', sst, time)
+
+    where (icec >= 0.2)
+      iceh = max(iceh, 1.0)
+! TK Removed following statement.  It was not in earlier 
+!       (pre-Inchon) code... 4/3/03
+!!       icec = 1.0
+      sst = t_sw_freeze
+    else where
+      icec = 0.0
+      iceh = 0.0
+    end where
+  
+! TK Mod: included following statement here so it is done
+!   even for non mcm_ice...
+  
+  where (icec==0.0 .and. sst<=t_sw_freeze) sst = t_sw_freeze+1e-10
+
+  cn(:,:,2) = icec
+  cn(:,:,1) = 1-cn(:,:,2)
+  ts = sst+Tfreeze
+
+  return
+end subroutine get_sea_surface
+
+!#######################################################################
+
+
+!~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~!
+! get_heat_flux_adj - get climatological heat flux adjustment from restoring  run           !
+!~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~!
+subroutine get_heat_flux_adj(time, qflux_adj)
+
+! TK NOTE: This routine outputs qflux_adj.  This is the climatological value of the heat
+!          flux restoring for the given time in the seasonal cycle.  It is also interpolated
+!          to the appropriate model grid.  The output field is qflux_adj
+!          to avoid confusing it with hflx in the main ocean mixed layer program.
+!          8/22/01.
+
+! TK NOTE:  Modified to work with data override routines.
+!          4/14/03
+
+type (time_type),                         intent(in)  :: time
+real, dimension(:, :),                    intent(out) :: qflux_adj
+
+!  TK Mod: input data on ocean grid:
+  call data_override('OCN', 'qflux_adj', qflux_adj, time)
+  
+  return
+end subroutine get_heat_flux_adj
+
 
 end module ocean_model_mod
