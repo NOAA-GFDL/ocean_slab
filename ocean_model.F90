@@ -39,6 +39,8 @@ module ocean_model_mod
 
      logical, pointer, dimension(:,:) :: mask
      type (time_type)                 :: Time, Time_step
+     integer, pointer :: pelist(:)
+     logical :: pe
   end type ocean_data_type
 !Balaji
   type, public :: ice_ocean_boundary_type
@@ -72,8 +74,6 @@ module ocean_model_mod
 
   namelist /ocean_model_nml/ mixed_layer_depth, mixed_layer_salin, layout
 
-  character(len=4), parameter :: vers_num = 'v1.0'
-
 !-----------------------------------------------------------------------
 !-------- mpp domain2d types ---------
 
@@ -88,6 +88,7 @@ contains
     integer :: unit, ierr, io
     integer :: i, j, is, ie, js, je, domain_flags
     integer :: rcode, ncid, varid, dims(4), start(4), nread(4)
+    character(len=80) :: domainname
 
     Ocean%Time      = Time
     Ocean%Time_step = Time_step
@@ -106,7 +107,6 @@ contains
 ! write version number and namelist
 !
     unit = open_file ('logfile.out', action='append')
-! call print_version_number (unit, 'ocean_model', vers_num)
     if ( get_my_pe() == 0 ) write (unit,nml=ocean_model_nml)
     call close_file (unit)
 
@@ -126,8 +126,9 @@ contains
     if( layout(1).EQ.0 .AND. layout(2).EQ.0 )call mpp_define_layout( (/1,im,1,jm/), mpp_npes(), layout )
     if( layout(1).NE.0 .AND. layout(2).EQ.0 )layout(2) = mpp_npes()/layout(1)
     if( layout(1).EQ.0 .AND. layout(2).NE.0 )layout(1) = mpp_npes()/layout(2)
+    domainname = 'ML Ocean'
     call mpp_define_domains( (/1,im,1,jm/), layout, Ocean%Domain, xflags=CYCLIC_GLOBAL_DOMAIN, &
-         name='ML Ocean', yflags=FOLD_NORTH_EDGE )
+         name=domainname, yflags=FOLD_NORTH_EDGE )
 !         yflags=CYCLIC_GLOBAL_DOMAIN )
     call mpp_get_compute_domain( Ocean%Domain, is, ie, js, je )
 
