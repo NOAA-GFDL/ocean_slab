@@ -1,20 +1,20 @@
 module ocean_model_mod
 
-  use    constants_mod, only:  Tfreeze, hlv, hlf
+  use    constants_mod, only:  Tfreeze, hlv, hlf, pi
 
   use time_manager_mod, only: time_type, operator(+), operator(>), get_date, &
-       get_time, set_time
+                              get_time, set_time
 
   use mpp_mod,         only: mpp_pe, mpp_npes
-  use mpp_domains_mod, only: mpp_domains_init, mpp_define_domains, domain2D, &
-       mpp_define_layout, mpp_get_compute_domain,      &
-       mpp_get_layout, FOLD_NORTH_EDGE, CYCLIC_GLOBAL_DOMAIN
 
-  use    utilities_mod, only: file_exist, error_mesg, FATAL,     &
-       check_nml_error, open_file,        &
-       print_version_number, get_my_pe,   &
-       read_data, write_data, close_file, &
-       get_num_pes, set_domain, error_mesg, FATAL
+  use mpp_domains_mod, only: mpp_domains_init, mpp_define_domains, domain2D, &
+                             mpp_define_layout, mpp_get_compute_domain,      &
+                             mpp_get_layout, FOLD_NORTH_EDGE, CYCLIC_GLOBAL_DOMAIN
+
+  use fms_mod, only: open_namelist_file, close_file, check_nml_error, error_mesg, &
+                     FATAL, write_version_number, stdlog, open_restart_file,      &
+                     file_exist, read_data, write_data, set_domain, mpp_pe,       &
+                     mpp_root_pe, open_restart_file
 
   use diag_manager_mod, only: diag_axis_init, register_diag_field, send_data
 
@@ -27,9 +27,13 @@ module ocean_model_mod
 !-----------------------------------------------------------------------
 !----------------- public interfaces -----------------------------------
 
-  public :: ocean_model_init, ocean_model_end, update_ocean_model, ocean_data_type
+  public :: ocean_model_init, ocean_model_end, update_ocean_model, ocean_data_type, &
+            read_ice_ocean_boundary, write_ice_ocean_boundary,                      &
+            init_default_ice_ocean_boundary
 
 !-----------------------------------------------------------------------
+character(len=128), parameter :: version = '$Id: ocean_model.F90,v 1.4 2003/04/09 21:11:32 fms Exp $'
+character(len=128), parameter :: tagname = '$Name: inchon $'
 
   type ocean_data_type
      type(domain2D) :: Domain
@@ -95,20 +99,18 @@ contains
 !
 ! read namelist
 !
-    if ( file_exist('input.nml')) then
-        unit = open_file (file='input.nml', action='read')
-        ierr=1; do while (ierr /= 0)
-           read  (unit, nml=ocean_model_nml, iostat=io, end=10)
-           ierr = check_nml_error(io,'ocean_model_nml')
-        enddo
-10      call close_file (unit)
-    endif
+    unit = open_namelist_file()
+    ierr=1
+    do while (ierr /= 0)
+      read(unit, nml=ocean_model_nml, iostat=io, end=10)
+      ierr = check_nml_error (io, 'ocean_model_nml')
+    enddo
+10  call close_file (unit)
 !
 ! write version number and namelist
 !
-    unit = open_file ('logfile.out', action='append')
-    if ( get_my_pe() == 0 ) write (unit,nml=ocean_model_nml)
-    call close_file (unit)
+    call write_version_number(version, tagname)
+    if ( mpp_pe() == mpp_root_pe() ) write (stdlog(), nml=ocean_model_nml)
 
     rcode = nf_open('INPUT/grid_spec.nc',0,ncid)
     if (rcode/=0) call error_mesg ('ocean_model_mod', &
@@ -177,31 +179,44 @@ contains
               Ocean%sea_lev(is:ie,js:je), &
               Ocean%frazil (is:ie,js:je)  )
 
-    Ocean%u_surf  = 0.
-    Ocean%v_surf  = 0.
-    Ocean%frazil  = 0.
     Ocean%sea_lev = 0.
     Ocean%s_surf  = mixed_layer_salin;
-    Ocean%t_surf  = Tfreeze;
 
     allocate ( dum1(is:ie,js:je), dum2(is:ie,js:je,2) )
-    call get_sea_surface(Ocean%Time, geo_lon, geo_lat, Ocean%t_surf, dum2, dum1)
+
+!  The call to get_sea_surface is commented out because get_sea_surface
+!  is also called in the sis ice model and it cannot put the fields on
+!  the correct domain decomposition for both the ocean and ice models
+!  at the same time. This is because get_sea_surface calls data_override,
+!  which puts each override field on only one model domain, which is
+!  specified in the data_table.
+!  
+!  A getaround is to initialize ssts to a simple function of latitude.
+
+!   call get_sea_surface(Ocean%Time, Ocean%t_surf, dum2, dum1)
 
     if ( file_exist('INPUT/ocean_model.res')) then
 
 !         ---- set domain for global i/o ----
         call set_domain ( Ocean%Domain )
 
-        unit = open_file ('INPUT/ocean_model.res',  form='native', action='read')
+        unit = open_restart_file ('INPUT/ocean_model.res','read')
 
         call read_data ( unit, Ocean%t_surf )
         call read_data ( unit, Ocean%u_surf )
         call read_data ( unit, Ocean%v_surf )
         call read_data ( unit, Ocean%frazil )
         call close_file (unit)
+    else
+!     Cold start ssts are 0C poleward of 65 deg lat and 28C at equator
+        Ocean%t_surf = 34*cos(pi*geo_lat/180.)**2 - 6. + Tfreeze
+        where (Ocean%t_surf < Tfreeze) Ocean%t_surf = Tfreeze
+        Ocean%u_surf  = 0.
+        Ocean%v_surf  = 0.
+        Ocean%frazil  = 0.
     endif
 
-    call ocean_diagnostics (Ocean, Time_init)
+    call ocean_diagnostics (Ocean, Ocean%Time)
 
   end subroutine ocean_model_init
 
@@ -279,7 +294,7 @@ contains
 !    ---- set domain for global i/o ----
     call set_domain ( Ocean%Domain )
 
-    unit = open_file ('RESTART/ocean_model.res', form='native', action='write')
+    unit = open_restart_file ('RESTART/ocean_model.res','write')
 
     call write_data ( unit, Ocean%t_surf )
     call write_data ( unit, Ocean%u_surf )
@@ -290,9 +305,9 @@ contains
 
   end subroutine ocean_model_end
 
-  subroutine ocean_diagnostics (Ocean, Time_init)
+  subroutine ocean_diagnostics (Ocean, Time)
     type (ocean_data_type), intent(in) :: Ocean
-    type (time_type), intent(in) :: Time_init
+    type (time_type), intent(in) :: Time
 
     integer id_xt, id_yt
 
@@ -301,35 +316,78 @@ contains
     id_yt = diag_axis_init('yto', (yb1d(1:jm)+yb1d(2:jm+1))/2, 'degrees_N', 'y', &
          set_name='ocean', Domain2=Ocean%Domain )
 
-    id_sst = register_diag_field('ocean_model','SST',(/id_xt,id_yt/), Time_init, &
+    id_sst = register_diag_field('ocean_model','SST',(/id_xt,id_yt/), Time, &
          'sea surface temp.',  'deg-C', missing_value=1.e10)
 
-    id_hflx = register_diag_field('ocean_model','HFLX',(/id_xt,id_yt/),Time_init,&
+    id_hflx = register_diag_field('ocean_model','HFLX',(/id_xt,id_yt/),Time,&
          'surface heat flux',  'W/m^2', missing_value=1.e10)
 
     id_swflx = register_diag_field('ocean_model','SWFLX',(/id_xt,id_yt/), &
-         Time_init, 'short wave flux', &
+         Time, 'short wave flux', &
          'W/m^2', missing_value=1.e10)
 
     id_lwflx = register_diag_field('ocean_model','LWFLX',(/id_xt,id_yt/), &
-         Time_init, 'long wave flux', 'W/m^2', &
+         Time, 'long wave flux', 'W/m^2', &
          missing_value=1.e10)
 
     id_shflx = register_diag_field('ocean_model','SHFLX',(/id_xt,id_yt/), &
-         Time_init, 'sensible heat flux', 'W/m^2', &
+         Time, 'sensible heat flux', 'W/m^2', &
          missing_value=1.e10)
 
     id_lhflx = register_diag_field('ocean_model','LHFLX',(/id_xt,id_yt/), &
-         Time_init, 'latent heat flux','W/m^2', &
+         Time, 'latent heat flux','W/m^2', &
          missing_value=1.e10)
 
     id_snwflx = register_diag_field('ocean_model','SNWFLX',(/id_xt,id_yt/), &
-         Time_init,'latent heat of snow','W/m^2', &
+         Time,'latent heat of snow','W/m^2', &
          missing_value=1.e10)
 
     id_frazil = register_diag_field('ocean_model','FRAZIL'  ,(/id_xt,id_yt/), &
-         Time_init, 'frazil', 'W/m^2', &
+         Time, 'frazil', 'W/m^2', &
          missing_value=1.e10)
   end subroutine ocean_diagnostics
+
+!#######################################################################
+! This ocean_model doesn't support concurrent runs,
+! so this routine should never be called. This is a dummy routine.
+  subroutine read_ice_ocean_boundary(file_name,iob,Ocean)
+
+    character(LEN=*),             intent(IN)    :: file_name  
+    type(ice_ocean_boundary_type),intent(INOUT) :: iob
+    type(ocean_data_type),        intent(IN)    :: Ocean
+
+    call error_mesg('ocean_model_mod', 'ocean_mixed_layer model can not run concurrently', &
+                    FATAL )
+    return
+
+  end subroutine read_ice_ocean_boundary
+
+!#######################################################################
+! This ocean_model doesn't support concurrent runs,
+! so this routine should never be called. This is a dummy routine.
+  subroutine write_ice_ocean_boundary(file_name,iob,Ocean)
+
+    character(LEN=*),             intent(IN) :: file_name  
+    type(ice_ocean_boundary_type),intent(IN) :: iob
+    type(ocean_data_type),        intent(IN) :: Ocean
+
+    call error_mesg('ocean_model_mod', 'ocean_mixed_layer model can not run concurrently', &
+                    FATAL )
+    return
+
+  end subroutine write_ice_ocean_boundary
+
+!#######################################################################
+! dummy routine
+
+  subroutine init_default_ice_ocean_boundary(iob)
+
+    type(ice_ocean_boundary_type),intent(INOUT) :: iob
+
+    return
+
+  end subroutine init_default_ice_ocean_boundary
+
+!#######################################################################
 
 end module ocean_model_mod
