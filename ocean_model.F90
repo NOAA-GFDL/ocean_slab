@@ -53,6 +53,24 @@
 !                    associated tests to bring up to FMS specs.
 !                    Should not change answers.   
 !
+!     TK   1/09/04   moved get_sea_surface call inside if statement
+!                    Should not change answers.
+!
+!     TK   3/10/04   added 5 more pointers related to shortwave
+!                    radiation fluxes to the ice_ocean_boundary_type.
+!                    This change originates from Rick Hemler's 
+!                    updates to radiation code.
+!
+!     TK   4/27/04   added/modified code so that observed sst's
+!                    can be saved out (i.e., the restoring target).
+!
+!     TK   8/31/04   modified subroutine ocean_diagnostics to produce
+!                    netcdf output that is modulo in longitude by having
+!                    edges information (xb,yb) for the x,y axes (to be
+!                    consistent with ice model, and needed to work
+!                    correctly in ferret, etc.)
+!
+!
 module ocean_model_mod
 
   use    constants_mod, only:  Tfreeze, hlv, hlf, pi
@@ -142,8 +160,8 @@ module ocean_model_mod
 !            get_heat_flux_adj        ! TK Mod (make not public) 7/24/03
 
 !-----------------------------------------------------------------------
-character(len=128), parameter :: version = '$Id: ocean_model.F90,v 10.0 2003/10/24 22:01:12 fms Exp $'
-character(len=128), parameter :: tagname = '$Name: jakarta $'
+character(len=128), parameter :: version = '$Id: ocean_model.F90,v 11.0 2004/09/28 19:44:23 fms Exp $'
+character(len=128), parameter :: tagname = '$Name: khartoum $'
 
 ! <PUBLICTYPE>
   type ocean_data_type
@@ -177,6 +195,11 @@ character(len=128), parameter :: tagname = '$Name: jakarta $'
                                       salt_flux =>NULL(), & ! salinity flux (kd/m2/s) (Not used in mixed layer model) 
                                       lw_flux =>NULL(), &   ! net (down-up) longwave flux (W/m2)
                                       sw_flux =>NULL(), &   ! net (down-up) shortwave flux (W/m2)
+                                      sw_flux_vis => NULL(),  & ! visible sw radiation (w/m2)
+                                      sw_flux_dir => NULL(),  & ! direct sw radiation (w/m2)
+                                      sw_flux_dif => NULL(),  & ! diffuse sw radiation (w/m2)
+                                      sw_flux_vis_dir => NULL(),  & ! direct visible sw radiation (w/m2)
+                                      sw_flux_vis_dif => NULL(),  & ! diffuse visible sw radiation (w/m2)
                                       lprec =>NULL(), &     ! mass flux of liquid precipitation (Kg/m2/s)
                                       fprec =>NULL()        ! mass flux of frozen precipitation (Kg/m2/s)
      real, dimension(:,:), pointer :: runoff =>NULL(), &    ! mass flux of liquid runoff (Kg/m2/s)
@@ -198,8 +221,9 @@ character(len=128), parameter :: tagname = '$Name: jakarta $'
   real, allocatable, dimension(:) :: xb1d, yb1d ! 1d global grid for diag_manager
 
   integer :: id_sst, id_hflx, id_swflx, id_lwflx, id_shflx, id_lhflx, &
-       id_snwflx, id_frazil, id_sst_obs
+       id_snwflx, id_frazil       
   integer :: id_qflx_adj, id_qflux_restore_sst, id_net_hflx     ! TK Mod
+  integer :: id_sst_obs     ! TK mod
 
   logical :: sent
   real    :: mlcp
@@ -503,15 +527,20 @@ contains
 !        Ocean%t_surf = Ocean%t_surf + dt_ocean*hflx/mlcp
 !    end where
 
-  
-  call get_sea_surface(Ocean%Time, sst, dum2, dum1)
 
-  if (id_sst_obs    > 0) &
-       sent = send_data(id_sst_obs, sst, Ocean%Time, mask=Ocean%mask)
-      
   qflux_restore_sst(:,:) = 0.0
   if (do_restore_sst) then
      
+! TK Mod (1/09/2004) moved this statement inside this if statement
+!    since it is only needed if sst restoring is active.
+!    (for spec_ice = true, the sst's are read in in ice_model.f90)  
+
+     call get_sea_surface(Ocean%Time, sst, dum2, dum1)
+
+!  TK Mod: 4/24/04
+  if (id_sst_obs    > 0) &
+     sent = send_data(id_sst_obs, sst, Ocean%Time, mask=Ocean%mask)
+      
   !  Find the heat flux restoring term (qflux_restore_sst) due to sst restoring.  
   !  The qflux_restore_sst values are saved for use in later flux adjusted runs.
   !  To find the sst restoring, use the observed sst for the date (stored in
@@ -650,61 +679,82 @@ contains
     type (ocean_data_type), intent(in) :: Ocean
     type (time_type), intent(in) :: Time
 
-    integer id_xt, id_yt
+! TK mods on 8/30/04:  needed to produce modulo netcdf output for ocean model.
+    integer, dimension(2) :: axt    
+    integer id_xb, id_xt, id_yb, id_yt
 
-    id_xt = diag_axis_init('xto', (xb1d(1:im)+xb1d(2:im+1))/2, 'degrees_E', 'x', &
-         set_name='ocean', Domain2=Ocean%Domain )
-    id_yt = diag_axis_init('yto', (yb1d(1:jm)+yb1d(2:jm+1))/2, 'degrees_N', 'y', &
-         set_name='ocean', Domain2=Ocean%Domain )
+!     id_xt = diag_axis_init('xto', (xb1d(1:im)+xb1d(2:im+1))/2, 'degrees_E', 'x', &
+!          set_name='ocean', Domain2=Ocean%Domain )
+!     id_yt = diag_axis_init('yto', (yb1d(1:jm)+yb1d(2:jm+1))/2, 'degrees_N', 'y', &
+!          set_name='ocean', Domain2=Ocean%Domain )
+     id_xb = diag_axis_init('xb', xb1d, 'degrees_E', 'X', 'longitude', &
+                                    set_name='ocean',Domain2=Ocean%Domain )
+     id_xt = diag_axis_init('xto', (xb1d(1:im)+xb1d(2:im+1))/2, 'degrees_E', 'x', &
+          'longitude',set_name='ocean',edges=id_xb,Domain2=Ocean%Domain )
+     id_yb = diag_axis_init('yb', yb1d, 'degrees_N', 'Y', 'latitude', &
+                                   set_name='ocean',Domain2=Ocean%Domain )
+     id_yt = diag_axis_init('yto', (yb1d(1:jm)+yb1d(2:jm+1))/2, 'degrees_N', 'y', &
+          'latitude',set_name='ocean',edges=id_yb,Domain2=Ocean%Domain )
 
-    id_sst = register_diag_field('ocean_model','SST',(/id_xt,id_yt/), Time, &
+    axt  = (/ id_xt, id_yt       /);
+
+!    Sample of old style:  (changed (/id_xt,id_yt/) to axt)
+!    id_sst = register_diag_field('ocean_model','SST',(/id_xt,id_yt/), Time, &
+!         'sea surface temp.',  'deg-C', missing_value=1.e10)
+
+    id_sst = register_diag_field('ocean_model','SST', axt, Time, &
          'sea surface temp.',  'deg-C', missing_value=1.e10)
 
-    id_hflx = register_diag_field('ocean_model','HFLX',(/id_xt,id_yt/),Time,&
+    id_hflx = register_diag_field('ocean_model','HFLX',axt,Time,&
          'surface heat flux',  'W/m^2', missing_value=1.e10)
 
-    id_swflx = register_diag_field('ocean_model','SWFLX',(/id_xt,id_yt/), &
+    id_swflx = register_diag_field('ocean_model','SWFLX',axt, &
          Time, 'short wave flux', &
          'W/m^2', missing_value=1.e10)
 
-    id_lwflx = register_diag_field('ocean_model','LWFLX',(/id_xt,id_yt/), &
+    id_lwflx = register_diag_field('ocean_model','LWFLX',axt, &
          Time, 'long wave flux', 'W/m^2', &
          missing_value=1.e10)
 
-    id_shflx = register_diag_field('ocean_model','SHFLX',(/id_xt,id_yt/), &
+    id_shflx = register_diag_field('ocean_model','SHFLX',axt, &
          Time, 'sensible heat flux', 'W/m^2', &
          missing_value=1.e10)
 
-    id_lhflx = register_diag_field('ocean_model','LHFLX',(/id_xt,id_yt/), &
+    id_lhflx = register_diag_field('ocean_model','LHFLX',axt, &
          Time, 'latent heat flux','W/m^2', &
          missing_value=1.e10)
 
-    id_snwflx = register_diag_field('ocean_model','SNWFLX',(/id_xt,id_yt/), &
+    id_snwflx = register_diag_field('ocean_model','SNWFLX',axt, &
          Time,'latent heat of snow','W/m^2', &
          missing_value=1.e10)
 
-    id_frazil = register_diag_field('ocean_model','FRAZIL'  ,(/id_xt,id_yt/), &
+    id_frazil = register_diag_field('ocean_model','FRAZIL'  ,axt, &
          Time, 'frazil', 'W/m^2', &
          missing_value=1.e10)
 
 !   TK mods
     if (do_restore_sst) then
          id_qflux_restore_sst = register_diag_field('ocean_model', &
-         'QFLX_RESTORE_SST',(/id_xt,id_yt/), &
+         'QFLX_RESTORE_SST',axt, &
          Time, 'surface heat flux for SST restoring',  'W/m^2', &
+         missing_value=1.e10)
+
+         id_sst_obs = register_diag_field('ocean_model', &
+         'SST_OBS',axt, &
+         Time, 'Observed SST for restoring',  'K', &
          missing_value=1.e10)
     end if      
 
     if (do_qflux_adj) then
          id_qflx_adj = register_diag_field('ocean_model', &
-         'QFLUX_ADJ',(/id_xt,id_yt/), &
+         'QFLUX_ADJ',axt, &
          Time, 'surface heat flux adjustment',  'W/m^2', &
          missing_value=1.e10)
     end if                          
 
     if (do_qflux_adj .or. do_restore_sst) then
          id_net_hflx = register_diag_field('ocean_model', &
-         'NET_HFLX',(/id_xt,id_yt/), &
+         'NET_HFLX',axt, &
          Time, 'net heat flux into mixed layer after adjustments',  &
          'W/m^2', missing_value=1.e10)
     end if                          
