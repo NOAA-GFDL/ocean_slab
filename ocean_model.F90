@@ -161,7 +161,7 @@ module ocean_model_mod
 
 !-----------------------------------------------------------------------
 character(len=128), parameter :: version = '$Id: ocean_model.F90,v 11.0 2004/09/28 19:44:23 fms Exp $'
-character(len=128), parameter :: tagname = '$Name: khartoum $'
+character(len=128), parameter :: tagname = '$Name: lima $'
 
 ! <PUBLICTYPE>
   type ocean_data_type
