@@ -98,7 +98,7 @@ module ocean_model_mod
 
 ! TK added this use statement, needed in local get_sea_surface routine...
   use data_override_mod,only: data_override
-
+  use coupler_types_mod,only: coupler_2d_bc_type
 ! <CONTACT EMAIL="Tom.Knutson@noaa.gov">
 !   Tom Knutson
 ! </CONTACT>
@@ -156,12 +156,12 @@ module ocean_model_mod
 
   public :: ocean_model_init, ocean_model_end, update_ocean_model, ocean_data_type, &
             read_ice_ocean_boundary, write_ice_ocean_boundary,                      &
-            init_default_ice_ocean_boundary                                        
+            init_default_ice_ocean_boundary, ocean_model_init_sfc, ocean_model_flux_init                                        
 !            get_heat_flux_adj        ! TK Mod (make not public) 7/24/03
 
 !-----------------------------------------------------------------------
-character(len=128), parameter :: version = '$Id: ocean_model.F90,v 11.0 2004/09/28 19:44:23 fms Exp $'
-character(len=128), parameter :: tagname = '$Name: lima $'
+character(len=128), parameter :: version = '$Id: ocean_model.F90,v 13.0 2006/03/28 21:28:02 fms Exp $'
+character(len=128), parameter :: tagname = '$Name: memphis $'
 
 ! <PUBLICTYPE>
   type ocean_data_type
@@ -175,12 +175,21 @@ character(len=128), parameter :: tagname = '$Name: lima $'
                                   !     unit:  when divided by dt_ocean, unit is W/m2
           u_surf =>NULL(), &      !  zonal ocean current (= 0 at present in this model)
           v_surf =>NULL()         !  meridional ocean current (= 0 at present in this model)
-
+     logical, pointer, dimension(:,:) :: maskmap =>NULL()! A pointer to an array indicating which
+                                                         ! logical processors are actually used for
+                                                         ! the ocean code. The other logical
+                                                         ! processors would be all land points and
+                                                         ! are not assigned to actual processors.
+                                                         ! This need not be assigned if all logical
+                                                         ! processors are used. This variable is dummy and need 
+                                                         ! not to be set, but it is needed to pass compilation.
      logical, pointer, dimension(:,:) :: mask =>NULL() ! mask is true for ocean points, false for land points
      type (time_type)                 :: Time, &       ! Current time for model
                                          Time_step     ! Time step for ocean model
      integer, pointer :: pelist(:) =>NULL()
      logical :: pe
+     integer, dimension(3)            :: axes    
+     type(coupler_2d_bc_type)         :: fields  ! array of fields used for additional tracers
   end type ocean_data_type
 ! </PUBLICTYPE>
 
@@ -210,6 +219,7 @@ character(len=128), parameter :: tagname = '$Name: lima $'
                                                    ! (Not used in mixed layer model)
      real, dimension(:,:,:), pointer :: data =>NULL() ! collective field for "named" fields above
      integer :: xtype             !REGRID, REDIST or DIRECT
+     type(coupler_2d_bc_type)      :: fluxes  ! array of fields used for additional tracers
   end type ice_ocean_boundary_type
 ! </PUBLICTYPE>
 
@@ -851,6 +861,20 @@ contains
 
   end subroutine init_default_ice_ocean_boundary
 ! </SUBROUTINE>
+
+! dummy interface for ESM coupler
+subroutine ocean_model_init_sfc(Ocean)
+
+type(ocean_data_type), intent(in)       :: Ocean
+
+return
+end subroutine ocean_model_init_sfc
+
+subroutine ocean_model_flux_init
+
+return
+end subroutine ocean_model_flux_init
+
 
 !#######################################################################
 

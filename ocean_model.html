@@ -90,7 +90,7 @@
 <h4>OTHER MODULES USED</h4>
 <!-- BEGIN OTHER MODULES USED -->
 <div>
-<pre>    constants_mod<br> time_manager_mod<br>          mpp_mod<br>  mpp_domains_mod<br>          fms_mod<br> diag_manager_mod<br>data_override_mod</pre>
+<pre>    constants_mod<br> time_manager_mod<br>          mpp_mod<br>  mpp_domains_mod<br>          fms_mod<br> diag_manager_mod<br>data_override_mod<br>coupler_types_mod</pre>
 </div>
 <!-- END OTHER MODULES USED -->
 <!-- BEGIN PUBLIC INTERFACE -->
@@ -289,12 +289,21 @@
                                   !     unit:  when divided by dt_ocean, unit is W/m2
           u_surf =&gt;NULL(), &amp;      !  zonal ocean current (= 0 at present in this model)
           v_surf =&gt;NULL()         !  meridional ocean current (= 0 at present in this model)
-
+     logical, pointer, dimension(:,:) :: maskmap =&gt;NULL()! A pointer to an array indicating which
+                                                         ! logical processors are actually used for
+                                                         ! the ocean code. The other logical
+                                                         ! processors would be all land points and
+                                                         ! are not assigned to actual processors.
+                                                         ! This need not be assigned if all logical
+                                                         ! processors are used. This variable is dummy and need 
+                                                         ! not to be set, but it is needed to pass compilation.
      logical, pointer, dimension(:,:) :: mask =&gt;NULL() ! mask is true for ocean points, false for land points
      type (time_type)                 :: Time, &amp;       ! Current time for model
                                          Time_step     ! Time step for ocean model
      integer, pointer :: pelist(:) =&gt;NULL()
      logical :: pe
+     integer, dimension(3)            :: axes    
+     type(coupler_2d_bc_type)         :: fields  ! array of fields used for additional tracers
   end type ocean_data_type</pre>
 </td>
 </tr>
@@ -323,6 +332,7 @@
                                                    ! (Not used in mixed layer model)
      real, dimension(:,:,:), pointer :: data =&gt;NULL() ! collective field for "named" fields above
      integer :: xtype             !REGRID, REDIST or DIRECT
+     type(coupler_2d_bc_type)      :: fluxes  ! array of fields used for additional tracers
   end type ice_ocean_boundary_type</pre>
 </td>
 </tr>
