@@ -85,7 +85,7 @@ module ocean_model_mod
                              mpp_get_layout, FOLD_NORTH_EDGE, CYCLIC_GLOBAL_DOMAIN
 
   use fms_mod, only: open_namelist_file, close_file, check_nml_error, error_mesg, &
-                     FATAL, write_version_number, stdlog, open_restart_file,      &
+                     WARNING, FATAL, write_version_number, stdlog, open_restart_file, &
                      file_exist, read_data, write_data, set_domain, mpp_pe,       &
                      mpp_root_pe, open_restart_file
 
@@ -155,13 +155,13 @@ module ocean_model_mod
 !----------------- public interfaces -----------------------------------
 
   public :: ocean_model_init, ocean_model_end, update_ocean_model, ocean_data_type, &
-            read_ice_ocean_boundary, write_ice_ocean_boundary,                      &
+            read_ice_ocean_boundary, write_ice_ocean_boundary, ocean_stock_pe,      &
             init_default_ice_ocean_boundary, ocean_model_init_sfc, ocean_model_flux_init                                        
 !            get_heat_flux_adj        ! TK Mod (make not public) 7/24/03
 
 !-----------------------------------------------------------------------
-character(len=128), parameter :: version = '$Id: ocean_model.F90,v 13.0 2006/03/28 21:28:02 fms Exp $'
-character(len=128), parameter :: tagname = '$Name: memphis_2006_12 $'
+character(len=128), parameter :: version = '$Id: ocean_model.F90,v 14.0 2007/03/15 22:23:50 fms Exp $'
+character(len=128), parameter :: tagname = '$Name: nalanda $'
 
 ! <PUBLICTYPE>
   type ocean_data_type
@@ -238,6 +238,7 @@ character(len=128), parameter :: tagname = '$Name: memphis_2006_12 $'
   logical :: sent
   real    :: mlcp
   logical :: module_is_initialized = .FALSE.
+  logical :: stock_warning_issued  = .FALSE.
 !
 ! namelist
 !
@@ -956,5 +957,22 @@ real, dimension(:, :),                    intent(out) :: qflux_adj
   return
 end subroutine get_heat_flux_adj
 
+!#######################################################################
+! dummy routine
+
+subroutine ocean_stock_pe(Ocean, index, value, time_index)
+type(ocean_data_type), intent(in) :: Ocean
+integer,               intent(in) :: index
+real,                  intent(out) :: value
+integer, optional,     intent(in)  :: time_index
+
+value = 0.0
+if(.not.stock_warning_issued) then
+   call error_mesg('ocean_stock_pe','Stocks not yet implemented. Returning zero.',WARNING)
+   stock_warning_issued = .true.
+endif
+
+end subroutine ocean_stock_pe
+!#######################################################################
 
 end module ocean_model_mod
