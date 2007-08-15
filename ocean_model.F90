@@ -70,7 +70,10 @@
 !                    consistent with ice model, and needed to work
 !                    correctly in ferret, etc.)
 !
-!
+!     LAT  4/4/07    split the sw_flux into 4 components to comply with 
+!                    the Nalanda flux exchange; sw_flux_nir_dir, sw_flux_nir_dif,
+!                    sw_flux_vis_dir, sw_flux_vis_dif. Removed sw_flux and sw_flux_vis.
+
 module ocean_model_mod
 
   use    constants_mod, only:  Tfreeze, hlv, hlf, pi
@@ -160,8 +163,8 @@ module ocean_model_mod
 !            get_heat_flux_adj        ! TK Mod (make not public) 7/24/03
 
 !-----------------------------------------------------------------------
-character(len=128), parameter :: version = '$Id: ocean_model.F90,v 14.0 2007/03/15 22:23:50 fms Exp $'
-character(len=128), parameter :: tagname = '$Name: nalanda_2007_06 $'
+character(len=128), parameter :: version = '$Id: ocean_model.F90,v 15.0 2007/08/14 04:05:31 fms Exp $'
+character(len=128), parameter :: tagname = '$Name: omsk $'
 
 ! <PUBLICTYPE>
   type ocean_data_type
@@ -203,12 +206,10 @@ character(len=128), parameter :: tagname = '$Name: nalanda_2007_06 $'
                                       q_flux =>NULL(), &    ! specific humidity flux (kg/m2/s)
                                       salt_flux =>NULL(), & ! salinity flux (kd/m2/s) (Not used in mixed layer model) 
                                       lw_flux =>NULL(), &   ! net (down-up) longwave flux (W/m2)
-                                      sw_flux =>NULL(), &   ! net (down-up) shortwave flux (W/m2)
-                                      sw_flux_vis => NULL(),  & ! visible sw radiation (w/m2)
-                                      sw_flux_dir => NULL(),  & ! direct sw radiation (w/m2)
-                                      sw_flux_dif => NULL(),  & ! diffuse sw radiation (w/m2)
-                                      sw_flux_vis_dir => NULL(),  & ! direct visible sw radiation (w/m2)
-                                      sw_flux_vis_dif => NULL(),  & ! diffuse visible sw radiation (w/m2)
+                                      sw_flux_nir_dir => NULL(),  & ! direct NIR sw radiation (W/m2) 
+                                      sw_flux_nir_dif => NULL(),  & ! diffuse NIR sw radiation (W/m2)
+                                      sw_flux_vis_dir => NULL(),  & ! direct visible sw radiation (W/m2)
+                                      sw_flux_vis_dif => NULL(),  & ! diffuse visible sw radiation (W/m2)
                                       lprec =>NULL(), &     ! mass flux of liquid precipitation (Kg/m2/s)
                                       fprec =>NULL()        ! mass flux of frozen precipitation (Kg/m2/s)
      real, dimension(:,:), pointer :: runoff =>NULL(), &    ! mass flux of liquid runoff (Kg/m2/s)
@@ -230,8 +231,8 @@ character(len=128), parameter :: tagname = '$Name: nalanda_2007_06 $'
   integer :: im, jm
   real, allocatable, dimension(:) :: xb1d, yb1d ! 1d global grid for diag_manager
 
-  integer :: id_sst, id_hflx, id_swflx, id_lwflx, id_shflx, id_lhflx, &
-       id_snwflx, id_frazil       
+  integer :: id_sst, id_hflx, id_swflx_nir_dir, id_swflx_nir_dif, id_swflx_vis_dir, id_swflx_vis_dif, &
+             id_lwflx, id_shflx, id_lhflx, id_snwflx, id_frazil       
   integer :: id_qflx_adj, id_qflux_restore_sst, id_net_hflx     ! TK Mod
   integer :: id_sst_obs     ! TK mod
 
@@ -509,7 +510,10 @@ contains
         call error_mesg( 'update_ocean_model', 'Slab ocean_model not correctly initialized.', FATAL )
 
 !check if required boundary fields have been initialized
-    if( .NOT.ASSOCIATED(Ice_boundary%sw_flux) .OR. &
+    if( .NOT.ASSOCIATED(Ice_boundary%sw_flux_nir_dir) .OR. &
+        .NOT.ASSOCIATED(Ice_boundary%sw_flux_nir_dif) .OR. &
+        .NOT.ASSOCIATED(Ice_boundary%sw_flux_vis_dir) .OR. &
+        .NOT.ASSOCIATED(Ice_boundary%sw_flux_vis_dif) .OR. &
         .NOT.ASSOCIATED(Ice_boundary%lw_flux) .OR. &
         .NOT.ASSOCIATED(Ice_boundary%fprec)   .OR. &
         .NOT.ASSOCIATED(Ice_boundary%calving) .OR. &
@@ -531,9 +535,10 @@ contains
 !   TK Mods to implement qflux adjusted or restoring mixed layer models
 
 
-!   Original Galway Code (next 5 lines) for reference
+!   Original Galway Code (next 5 lines) for reference with SW flux partition from Nalanda
 !    where (Ocean%mask)
-!        hflx = Ice_boundary%sw_flux + Ice_boundary%lw_flux - &
+!        hflx = Ice_boundary%sw_flux_nir_dir + Ice_boundary%sw_flux_nir_dif + Ice_boundary%sw_flux_vis_dir +
+!               Ice_boundary%sw_flux_vis_dif + Ice_boundary%lw_flux - &
 !             (Ice_boundary%fprec+Ice_boundary%calving)*hlf - Ice_boundary%t_flux - Ice_boundary%q_flux*hlv
 !        Ocean%t_surf = Ocean%t_surf + dt_ocean*hflx/mlcp
 !    end where
@@ -587,7 +592,8 @@ contains
 ! <PUBLICCOMMENT>
 ! The following are some key equations for this model:
      
-     hflx = Ice_boundary%sw_flux + Ice_boundary%lw_flux - &
+     hflx = Ice_boundary%sw_flux_nir_dir + Ice_boundary%sw_flux_nir_dif + Ice_boundary%sw_flux_vis_dir + &
+             Ice_boundary%sw_flux_vis_dif + Ice_boundary%lw_flux - &
              (Ice_boundary%fprec+Ice_boundary%calving)*hlf - Ice_boundary%t_flux - Ice_boundary%q_flux*hlv
 
      net_hflx(:,:) = hflx(:,:) + qflux_adj(:,:) + qflux_restore_sst(:,:)
@@ -614,8 +620,14 @@ contains
          sent = send_data(id_sst, sst, Ocean%Time, mask=Ocean%mask)
     if (id_hflx   > 0) &
          sent = send_data(id_hflx, hflx, Ocean%Time, mask=Ocean%mask)
-    if (id_swflx  > 0) &
-         sent = send_data(id_swflx, Ice_boundary%sw_flux, Ocean%Time, mask=Ocean%mask)
+    if (id_swflx_nir_dir  > 0) &
+         sent = send_data(id_swflx_nir_dir, Ice_boundary%sw_flux_nir_dir, Ocean%Time, mask=Ocean%mask)
+    if (id_swflx_nir_dif  > 0) &
+         sent = send_data(id_swflx_nir_dif, Ice_boundary%sw_flux_nir_dif, Ocean%Time, mask=Ocean%mask)
+    if (id_swflx_vis_dir  > 0) &
+         sent = send_data(id_swflx_vis_dir, Ice_boundary%sw_flux_vis_dir, Ocean%Time, mask=Ocean%mask)
+    if (id_swflx_vis_dif  > 0) &
+         sent = send_data(id_swflx_vis_dif, Ice_boundary%sw_flux_vis_dif, Ocean%Time, mask=Ocean%mask)
     if (id_lwflx  > 0) &
          sent = send_data(id_lwflx, Ice_boundary%lw_flux, Ocean%Time, mask=Ocean%mask)
     if (id_shflx  > 0) &
@@ -719,9 +731,17 @@ contains
     id_hflx = register_diag_field('ocean_model','HFLX',axt,Time,&
          'surface heat flux',  'W/m^2', missing_value=1.e10)
 
-    id_swflx = register_diag_field('ocean_model','SWFLX',axt, &
-         Time, 'short wave flux', &
-         'W/m^2', missing_value=1.e10)
+    id_swflx_nir_dir = register_diag_field('ocean_model','SWFLX_nir_dir',axt, &
+         Time, 'short wave NIR direct flux', 'W/m^2', missing_value=1.e10)
+
+    id_swflx_nir_dif = register_diag_field('ocean_model','SWFLX_nir_dif',axt, &
+         Time, 'short wave NIR diffuse flux', 'W/m^2', missing_value=1.e10)
+
+    id_swflx_vis_dir = register_diag_field('ocean_model','SWFLX_vis_dir',axt, &
+         Time, 'short wave visible direct flux', 'W/m^2', missing_value=1.e10)
+
+    id_swflx_vis_dif = register_diag_field('ocean_model','SWFLX_vis_dif',axt, &
+         Time, 'short wave visible diffuse flux', 'W/m^2', missing_value=1.e10)
 
     id_lwflx = register_diag_field('ocean_model','LWFLX',axt, &
          Time, 'long wave flux', 'W/m^2', &
