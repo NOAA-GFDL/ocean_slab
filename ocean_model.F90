@@ -71,8 +71,29 @@
 !                    correctly in ferret, etc.)
 !
 !     LAT  4/4/07    split the sw_flux into 4 components to comply with 
-!                    the Nalanda flux exchange; sw_flux_nir_dir, sw_flux_nir_dif,
-!                    sw_flux_vis_dir, sw_flux_vis_dif. Removed sw_flux and sw_flux_vis.
+!                    the Nalanda flux exchange; sw_flux_nir_dir,
+!                    sw_flux_nir_dif, sw_flux_vis_dir, sw_flux_vis_dif. Removed
+!                    sw_flux and sw_flux_vis.
+!
+!     LAT  5/12/08   modified the top-level ocean interfaces to Bob Hallberg's
+!                    proposed quasi-object-oriented approach to facilitate such
+!                    things as data assimilation, running with ensembles and 
+!                    nesting. Time is passed around explicitly. ocean_data_type
+!                    is renamed to ocean_public_type, with time, mask, and all 
+!                    variables written to restart files moved to ocean_state_type,
+!                    pe renamed to is_ocean_pe, and instance_name, BGRID_NE and
+!                    avg_kount added. ocean_state_type is a new, private pointer containing
+!                    time and mask. The collective 'data' field in ice_ocean_boundary_type
+!                    was not used and is removed. ocean_model_init,
+!                    update_ocean_model and ocean_model_end contain the
+!                    additional ocean_state arugument. time_step was removed from 
+!                    ocean_public_type and is an argument 'Ocean_coupling_time_step' in
+!                    update_ocean_model, so it does not need to be stored. Ocean_seg_start,
+!                    Ocean_seg_end and num_ocean_calls were unused place holders and removed
+!                    as arguments from the update_ocean_model interface. The
+!                    argument Ice_boundary was renamed to Ice_ocean_boundary. A new subroutine,
+!                    ocean_model_save_restart, has been added for incremental
+!                    checkpointing. These changes bitwise reproduce answers.
 
 module ocean_model_mod
 
@@ -86,6 +107,8 @@ module ocean_model_mod
   use mpp_domains_mod, only: mpp_domains_init, mpp_define_domains, domain2D, &
                              mpp_define_layout, mpp_get_compute_domain,      &
                              mpp_get_layout, FOLD_NORTH_EDGE, CYCLIC_GLOBAL_DOMAIN
+
+  use mpp_parameter_mod, only: AGRID, BGRID_NE, CGRID_NE, BGRID_SW, CGRID_SW
 
   use fms_mod, only: open_namelist_file, close_file, check_nml_error, error_mesg, &
                      WARNING, FATAL, write_version_number, stdlog, open_restart_file, &
@@ -157,17 +180,18 @@ module ocean_model_mod
 !-----------------------------------------------------------------------
 !----------------- public interfaces -----------------------------------
 
-  public :: ocean_model_init, ocean_model_end, update_ocean_model, ocean_data_type, &
-            read_ice_ocean_boundary, write_ice_ocean_boundary, ocean_stock_pe,      &
-            init_default_ice_ocean_boundary, ocean_model_init_sfc, ocean_model_flux_init                                        
+  public :: ocean_model_init, ocean_model_end, update_ocean_model,    &
+            read_ice_ocean_boundary, write_ice_ocean_boundary, ocean_stock_pe,&
+            init_default_ice_ocean_boundary, ocean_model_init_sfc,    &
+            ocean_model_flux_init, ocean_model_save_restart
 !            get_heat_flux_adj        ! TK Mod (make not public) 7/24/03
 
 !-----------------------------------------------------------------------
-character(len=128), parameter :: version = '$Id: ocean_model.F90,v 15.0 2007/08/14 04:05:31 fms Exp $'
-character(len=128), parameter :: tagname = '$Name: omsk_2008_03 $'
+character(len=128), parameter :: version = '$Id: ocean_model.F90,v 16.0 2008/07/30 22:34:57 fms Exp $'
+character(len=128), parameter :: tagname = '$Name: perth $'
 
 ! <PUBLICTYPE>
-  type ocean_data_type
+  type, public :: ocean_public_type
      type(domain2D) :: Domain
 
      real, pointer, dimension(:,:) :: &
@@ -186,15 +210,38 @@ character(len=128), parameter :: tagname = '$Name: omsk_2008_03 $'
                                                          ! This need not be assigned if all logical
                                                          ! processors are used. This variable is dummy and need 
                                                          ! not to be set, but it is needed to pass compilation.
-     logical, pointer, dimension(:,:) :: mask =>NULL() ! mask is true for ocean points, false for land points
-     type (time_type)                 :: Time, &       ! Current time for model
-                                         Time_step     ! Time step for ocean model
-     integer, pointer :: pelist(:) =>NULL()
-     logical :: pe
-     integer, dimension(3)            :: axes    
-     type(coupler_2d_bc_type)         :: fields  ! array of fields used for additional tracers
-  end type ocean_data_type
+     integer, pointer, dimension(:) :: pelist =>NULL()
+     logical :: is_ocean_pe           ! .true. on processors that run the ocean model.
+     character(len=32) :: instance_name = ""   ! A name that can be used to identify
+                                               ! this instance of an ocean model, for example
+                                               ! in ensembles when writing messages.
+     integer :: stagger = BGRID_NE    ! The staggering relative to the tracer
+                                      ! points of the two velocity components.
+                                      ! Valid entries include AGRID, BGRID_NE,
+                                      ! CGRID_NE, BGRID_SW, and CGRID_SW, 
+                                      ! corresponding to the community-standard
+                                      ! Arakawa notation. (These are named 
+                                      ! integers taken from mpp_parameter_mod.)
+                                      ! Following MOM, this is BGRID_NE by
+                                      ! default.
+     integer, dimension(3)            :: axes = 0 ! Axis numbers that are
+                                                  ! available for I/O using 
+                                                  ! this surface data.  
+     type(coupler_2d_bc_type)         :: fields   ! array of fields used for additional tracers
+     integer                          :: avg_kount  ! Used for accumulating
+                                                    ! averages of this type 
+  end type ocean_public_type
 ! </PUBLICTYPE>
+
+  type, public :: ocean_state_type ; private
+     logical :: is_ocean_pe = .false.    ! .true. if this is an ocean PE.
+     type(time_type) :: ocean_time       ! The ocean's internal clock - it is
+                                         ! here for error checking against the
+                                         ! input variables, and because defined
+                                         ! types cannot be empty.
+     logical, pointer, dimension(:,:) :: mask =>NULL() ! mask is true for ocean points, false for land points
+  end type ocean_state_type
+
 
 !Balaji
 
@@ -218,7 +265,6 @@ character(len=128), parameter :: tagname = '$Name: omsk_2008_03 $'
 
      real, dimension(:,:), pointer :: p =>NULL()   ! pressure on the surface of the ocean (Pa) 
                                                    ! (Not used in mixed layer model)
-     real, dimension(:,:,:), pointer :: data =>NULL() ! collective field for "named" fields above
      integer :: xtype             !REGRID, REDIST or DIRECT
      type(coupler_2d_bc_type)      :: fluxes  ! array of fields used for additional tracers
   end type ice_ocean_boundary_type
@@ -299,14 +345,16 @@ contains
 
 
 ! <PUBLICROUTINE>
-  subroutine ocean_model_init (Ocean, Time_init, Time, Time_step)
+  subroutine ocean_model_init (Ocean_sfc, Ocean_state, Time_init, Time_in)
 
-    type (ocean_data_type), &
-         intent(inout) :: Ocean     ! Ocean definition variable
+    type (ocean_public_type), target, &
+         intent(inout) :: Ocean_sfc   ! Ocean definition variable
+    type (ocean_state_type), pointer  &
+                       :: Ocean_state ! Ocean internal state
     type (time_type), intent(in) :: &
          Time_init, &               ! Initial time (currently not used by routine)
-         Time,      &               ! Current time
-         Time_step                  ! Time step of ocean model
+         Time_in                    ! Current time - the time at which to initialize
+                                    ! the ocean model.
 ! </PUBLICROUTINE>
 
     real, allocatable, dimension(:,:) :: rmask
@@ -317,8 +365,10 @@ contains
 
     module_is_initialized = .TRUE.
     
-    Ocean%Time      = Time
-    Ocean%Time_step = Time_step
+    allocate (Ocean_state)
+    Ocean_state%is_ocean_pe = Ocean_sfc%is_ocean_pe
+    if (.not.ocean_state%is_ocean_pe) return
+    Ocean_state%ocean_time  = Time_in
 !
 ! read namelist
 !
@@ -358,19 +408,19 @@ contains
     if( layout(1).NE.0 .AND. layout(2).EQ.0 )layout(2) = mpp_npes()/layout(1)
     if( layout(1).EQ.0 .AND. layout(2).NE.0 )layout(1) = mpp_npes()/layout(2)
     domainname = 'ML Ocean'
-    call mpp_define_domains( (/1,im,1,jm/), layout, Ocean%Domain, xflags=CYCLIC_GLOBAL_DOMAIN, &
+    call mpp_define_domains( (/1,im,1,jm/), layout, Ocean_sfc%Domain, xflags=CYCLIC_GLOBAL_DOMAIN, &
          name=domainname, yflags=FOLD_NORTH_EDGE )
 !         yflags=CYCLIC_GLOBAL_DOMAIN )
-    call mpp_get_compute_domain( Ocean%Domain, is, ie, js, je )
+    call mpp_get_compute_domain( Ocean_sfc%Domain, is, ie, js, je )
 
-    allocate ( rmask (is:ie, js:je), Ocean % mask (is:ie, js:je) )
+    allocate ( rmask (is:ie, js:je), Ocean_state%mask (is:ie, js:je) )
     allocate ( geo_lon  (is:ie  , js:je  ), geo_lat  (is:ie  , js:je  ) )
 
     start = 1; nread = 1;
     start(1) = is; nread(1) = ie-is+1;
     start(2) = js; nread(2) = je-js+1;
     rcode = nf_get_vara_double(ncid, varid, start, nread, rmask)
-    Ocean % mask = .false.; where (rmask > 0.5) Ocean % mask = .true.
+    Ocean_state%mask = .false.; where (rmask > 0.5) Ocean_state%mask = .true.
     deallocate ( rmask )
 
     allocate ( geo_lonv (1:im+1,1:jm+1), geo_latv (1:im+1,1:jm+1) )
@@ -407,15 +457,15 @@ contains
 
     mlcp = mixed_layer_depth*4e6
 
-    allocate( Ocean%t_surf (is:ie,js:je), &
-              Ocean%s_surf (is:ie,js:je), &
-              Ocean%u_surf (is:ie,js:je), &
-              Ocean%v_surf (is:ie,js:je), &
-              Ocean%sea_lev(is:ie,js:je), &
-              Ocean%frazil (is:ie,js:je)  )
+    allocate( Ocean_sfc%t_surf (is:ie,js:je), &
+              Ocean_sfc%s_surf (is:ie,js:je), &
+              Ocean_sfc%u_surf (is:ie,js:je), &
+              Ocean_sfc%v_surf (is:ie,js:je), &
+              Ocean_sfc%sea_lev(is:ie,js:je), &
+              Ocean_sfc%frazil (is:ie,js:je)  )    
 
-    Ocean%sea_lev = 0.
-    Ocean%s_surf  = mixed_layer_salin;
+    Ocean_sfc%sea_lev = 0.
+    Ocean_sfc%s_surf  = mixed_layer_salin;
 
     allocate ( dum1(is:ie,js:je), dum2(is:ie,js:je,2) )
 
@@ -428,30 +478,30 @@ contains
 !  
 !  A getaround is to initialize ssts to a simple function of latitude.
 
-!   call get_sea_surface(Ocean%Time, Ocean%t_surf, dum2, dum1)
+!   call get_sea_surface(Ocean_state%ocean_time, Ocean_sfc%t_surf, dum2, dum1)
 
     if ( file_exist('INPUT/ocean_model.res')) then
 
 !         ---- set domain for global i/o ----
-        call set_domain ( Ocean%Domain )
+        call set_domain ( Ocean_sfc%Domain )
 
         unit = open_restart_file ('INPUT/ocean_model.res','read')
 
-        call read_data ( unit, Ocean%t_surf )
-        call read_data ( unit, Ocean%u_surf )
-        call read_data ( unit, Ocean%v_surf )
-        call read_data ( unit, Ocean%frazil )
+        call read_data ( unit, Ocean_sfc%t_surf )
+        call read_data ( unit, Ocean_sfc%u_surf )
+        call read_data ( unit, Ocean_sfc%v_surf )
+        call read_data ( unit, Ocean_sfc%frazil )
         call close_file (unit)
     else
 !     Cold start ssts are 0C poleward of 65 deg lat and 28C at equator
-        Ocean%t_surf = 34*cos(pi*geo_lat/180.)**2 - 6. + Tfreeze
-        where (Ocean%t_surf < Tfreeze) Ocean%t_surf = Tfreeze
-        Ocean%u_surf  = 0.
-        Ocean%v_surf  = 0.
-        Ocean%frazil  = 0.
+        Ocean_sfc%t_surf = 34*cos(pi*geo_lat/180.)**2 - 6. + Tfreeze
+        where (Ocean_sfc%t_surf < Tfreeze) Ocean_sfc%t_surf = Tfreeze
+        Ocean_sfc%u_surf  = 0.
+        Ocean_sfc%v_surf  = 0.
+        Ocean_sfc%frazil  = 0.
     endif
 
-    call ocean_diagnostics (Ocean, Ocean%Time)
+    call ocean_diagnostics (Ocean_sfc, Ocean_state%ocean_time)
 
   end subroutine ocean_model_init
 ! </SUBROUTINE>
@@ -468,107 +518,110 @@ contains
 !      one ocean time step according to the following key set of 
 !      equations:
 !
-!     hflx = Ice_boundary%sw_flux + Ice_boundary%lw_flux - &
-!             (Ice_boundary%fprec+Ice_boundary%calving)*hlf - Ice_boundary%t_flux - Ice_boundary%q_flux*hlv
+!     hflx = Ice_ocean_boundary%sw_flux + Ice_ocean_boundary%lw_flux - &
+!             (Ice_ocean_boundary%fprec+Ice_ocean_boundary%calving)*hlf - &
+!             Ice_ocean_boundary%t_flux - Ice_ocean_boundary%q_flux*hlv
 !
 !     net_hflx(:,:) = hflx(:,:) + qflux_adj(:,:) + qflux_restore_sst(:,:)
 !
-!     Ocean%t_surf = Ocean%t_surf + dt_ocean * net_hflx/mlcp
+!     Ocean_sfc%t_surf = Ocean_sfc%t_surf + dt_ocean * net_hflx/mlcp
 !
 !   </DESCRIPTION>
 
 
 ! <PUBLICROUTINE>
-  subroutine update_ocean_model( Ice_boundary, Ocean, &
-       ocean_seg_start, ocean_seg_end, num_ocean_calls )
+  subroutine update_ocean_model( Ice_ocean_boundary, Ocean_state, Ocean_sfc, &
+       time_start_update, Ocean_coupling_time_step )
 
-    type(ice_ocean_boundary_type), intent(in) :: &
-               Ice_boundary  ! Variable with fields for communication 
-                             ! from ice to the ocean
-    type (ocean_data_type), intent(inout) :: &
-               Ocean         ! Ocean definition variable 
-    logical, intent(in), optional :: &
-               ocean_seg_start, &  ! currently unused placeholder parameter 
-               ocean_seg_end       ! currently unused placeholder parameter
-    integer ,intent(in), optional :: &
-               num_ocean_calls     ! currently unused placeholder parameter
+    type (ice_ocean_boundary_type), intent(inout) :: &
+               Ice_ocean_boundary  ! Variable with fields for communication 
+                                   ! from ice to the ocean
+    type (ocean_state_type), pointer              :: &
+               Ocean_state         ! Internal ocean state
+    type (ocean_public_type), intent(inout) ::  &
+               Ocean_sfc           ! Ocean definition variable 
+    type (time_type), intent(in)          ::  &
+               time_start_update,             &  ! time at beginning of update step
+               Ocean_coupling_time_step          ! amount of time over which to advance ocean
 ! </PUBLICROUTINE>
 
     integer :: is, ie, js, je
 
-    real, dimension(size(Ocean%mask,1),size(Ocean%mask,2)) :: sst, hflx
-    real, dimension(size(Ocean%mask,1),size(Ocean%mask,2)) :: qflux_restore_sst, & ! TK mod  
+    real, dimension(size(Ocean_state%mask,1),size(Ocean_state%mask,2)) :: sst, hflx
+    real, dimension(size(Ocean_state%mask,1),size(Ocean_state%mask,2)) :: qflux_restore_sst, & ! TK mod  
                                                               qflux_adj, net_hflx  ! TK Mod
     real    :: dt_ocean
     integer :: dy, sc
     
-!Check if ocean_model has been initialized:
+      Ocean_state%ocean_time = Ocean_state%ocean_time + Ocean_coupling_time_step
+      call get_time(Ocean_coupling_time_step,sc,dy)
+      dt_ocean = 86400*dy + sc
+
+!      if (time_start_update /= Ocean_state%ocean_time) then
+!         call error_mesg('update_ocean_model', 'internal clock does not agree with time_start_update argument.', WARNING)
+!      endif
+
+    !Check if ocean_model has been initialized:
     if ( .NOT. module_is_initialized ) &
-!   <ERROR MSG="Slab ocean_model not correctly initialized." STATUS="FATAL">
-!     The slab or mixed-layer type ocean model was not correctly initialized.
-!   </ERROR>
+      !<ERROR MSG="Slab ocean_model not correctly initialized." STATUS="FATAL">
+      ! The slab or mixed-layer type ocean model was not correctly initialized.
+      ! </ERROR>
         call error_mesg( 'update_ocean_model', 'Slab ocean_model not correctly initialized.', FATAL )
 
-!check if required boundary fields have been initialized
-    if( .NOT.ASSOCIATED(Ice_boundary%sw_flux_nir_dir) .OR. &
-        .NOT.ASSOCIATED(Ice_boundary%sw_flux_nir_dif) .OR. &
-        .NOT.ASSOCIATED(Ice_boundary%sw_flux_vis_dir) .OR. &
-        .NOT.ASSOCIATED(Ice_boundary%sw_flux_vis_dif) .OR. &
-        .NOT.ASSOCIATED(Ice_boundary%lw_flux) .OR. &
-        .NOT.ASSOCIATED(Ice_boundary%fprec)   .OR. &
-        .NOT.ASSOCIATED(Ice_boundary%calving) .OR. &
-        .NOT.ASSOCIATED(Ice_boundary%t_flux)  .OR. &
-        .NOT.ASSOCIATED(Ice_boundary%q_flux) ) &
-!   <ERROR MSG="Ice_ocean_boundary not correctly initialized." STATUS="FATAL">
-!     The Ice_ocean_boundary variable was not correctly initialized.
-!   </ERROR>
+      !check if required boundary fields have been initialized
+      if( .NOT.ASSOCIATED(Ice_ocean_boundary%sw_flux_nir_dir) .OR. &
+          .NOT.ASSOCIATED(Ice_ocean_boundary%sw_flux_nir_dif) .OR. &
+          .NOT.ASSOCIATED(Ice_ocean_boundary%sw_flux_vis_dir) .OR. &
+          .NOT.ASSOCIATED(Ice_ocean_boundary%sw_flux_vis_dif) .OR. &
+          .NOT.ASSOCIATED(Ice_ocean_boundary%lw_flux) .OR. &
+          .NOT.ASSOCIATED(Ice_ocean_boundary%fprec)   .OR. &
+          .NOT.ASSOCIATED(Ice_ocean_boundary%calving) .OR. &
+          .NOT.ASSOCIATED(Ice_ocean_boundary%t_flux)  .OR. &
+          .NOT.ASSOCIATED(Ice_ocean_boundary%q_flux) ) &
+      !<ERROR MSG="Ice_ocean_boundary not correctly initialized." STATUS="FATAL">
+      ! The Ice_ocean_boundary variable was not correctly initialized.
+      !</ERROR>
          call error_mesg( 'Update_ocean_model', 'Ice_ocean_boundary not correctly initialized.', FATAL )
-    Ocean%Time = Ocean%Time + Ocean%Time_step
 
-    call get_time(Ocean%Time_step,sc,dy)
-    dt_ocean = 86400*dy + sc
-    hflx = 0.0
-    net_hflx = 0.0   ! TK Mod
-!    mlcp = 4e6*mixed_layer_depth   TK Mod: removed extra statement.
-
-
-!   TK Mods to implement qflux adjusted or restoring mixed layer models
-
-
-!   Original Galway Code (next 5 lines) for reference with SW flux partition from Nalanda
-!    where (Ocean%mask)
-!        hflx = Ice_boundary%sw_flux_nir_dir + Ice_boundary%sw_flux_nir_dif + Ice_boundary%sw_flux_vis_dir +
-!               Ice_boundary%sw_flux_vis_dif + Ice_boundary%lw_flux - &
-!             (Ice_boundary%fprec+Ice_boundary%calving)*hlf - Ice_boundary%t_flux - Ice_boundary%q_flux*hlv
-!        Ocean%t_surf = Ocean%t_surf + dt_ocean*hflx/mlcp
-!    end where
+      hflx = 0.0
+      net_hflx = 0.0   ! TK Mod
+      ! mlcp = 4e6*mixed_layer_depth   TK Mod: removed extra statement.
+      ! TK Mods to implement qflux adjusted or restoring mixed layer models
+      ! Original Galway Code (next 5 lines) for reference with SW flux partition from Nalanda
+      ! where (Ocean_state%mask)
+      !   hflx = Ice_ocean_boundary%sw_flux_nir_dir + Ice_ocean_boundary%sw_flux_nir_dif + &
+      !   Ice_ocean_boundary%sw_flux_vis_dir + Ice_ocean_boundary%sw_flux_vis_dif + &
+      !   Ice_ocean_boundary%lw_flux - (Ice_ocean_boundary%fprec+Ice_ocean_boundary%calving)*hlf - &
+      !   Ice_ocean_boundary%t_flux - Ice_ocean_boundary%q_flux*hlv 
+      !   Ocean_sfc%t_surf = Ocean_sfc%t_surf + dt_ocean*hflx/mlcp
+      ! end where
 
 
-  qflux_restore_sst(:,:) = 0.0
-  if (do_restore_sst) then
+      qflux_restore_sst(:,:) = 0.0
+      if (do_restore_sst) then
      
 ! TK Mod (1/09/2004) moved this statement inside this if statement
 !    since it is only needed if sst restoring is active.
 !    (for spec_ice = true, the sst's are read in in ice_model.f90)  
 
-     call get_sea_surface(Ocean%Time, sst, dum2, dum1)
+        call get_sea_surface(Ocean_state%ocean_time, sst, dum2, dum1)
 
 !  TK Mod: 4/24/04
-  if (id_sst_obs    > 0) &
-     sent = send_data(id_sst_obs, sst, Ocean%Time, mask=Ocean%mask)
+        if (id_sst_obs    > 0) &
+          sent = send_data(id_sst_obs, sst, Ocean_state%ocean_time, mask=Ocean_state%mask)
       
-  !  Find the heat flux restoring term (qflux_restore_sst) due to sst restoring.  
-  !  The qflux_restore_sst values are saved for use in later flux adjusted runs.
-  !  To find the sst restoring, use the observed sst for the date (stored in
-  !  sst, which has a dual role in this routine).
+          ! Find the heat flux restoring term (qflux_restore_sst) due to sst
+          ! restoring. The qflux_restore_sst values are saved for use in later
+          ! flux adjusted runs. To find the sst restoring, use the observed sst
+          ! for the date (stored in sst, which has a dual role in this routine)
     
-     where (Ocean%mask)
-        qflux_restore_sst = (sst - Ocean%t_surf) &
-                               * mlcp / (sst_restore_timescale * 86400)                  
-     end where
-  end if    
+          where (Ocean_state%mask)
+            qflux_restore_sst = (sst - Ocean_sfc%t_surf) &
+                                 * mlcp / (sst_restore_timescale * 86400)                  
+          end where
+        end if    
 
-  if (do_qflux_adj) then
+      if (do_qflux_adj) then
   
   !   Find the current climatological heat flux adjustment (qflux_adj).  
   !   The qflux_adj can be added to the heat flux to find the net
@@ -578,83 +631,84 @@ contains
   !   is handled in an off-line calculation to derive the final qflux
   !   adjustment.  These include ice restoring and ice lid contributions.
 
-  !  Obtain indices for local array:
-     call mpp_get_compute_domain( Ocean%Domain, is, ie, js, je )
+  !   Obtain indices for local array:
+        call mpp_get_compute_domain( Ocean_sfc%Domain, is, ie, js, je )
 
-     call get_heat_flux_adj (Ocean%Time, qflux_adj)       
+        call get_heat_flux_adj (Ocean_state%ocean_time, qflux_adj)       
 
-  else
-     qflux_adj = 0.0
-  end if    
+      else
+        qflux_adj = 0.0
+      end if    
     
-  where (Ocean%mask)
+      where (Ocean_state%mask)
 
 ! <PUBLICCOMMENT>
 ! The following are some key equations for this model:
      
-     hflx = Ice_boundary%sw_flux_nir_dir + Ice_boundary%sw_flux_nir_dif + Ice_boundary%sw_flux_vis_dir + &
-             Ice_boundary%sw_flux_vis_dif + Ice_boundary%lw_flux - &
-             (Ice_boundary%fprec+Ice_boundary%calving)*hlf - Ice_boundary%t_flux - Ice_boundary%q_flux*hlv
+       hflx = Ice_ocean_boundary%sw_flux_nir_dir + Ice_ocean_boundary%sw_flux_nir_dif + &
+              Ice_ocean_boundary%sw_flux_vis_dir + Ice_ocean_boundary%sw_flux_vis_dif + &
+              Ice_ocean_boundary%lw_flux - (Ice_ocean_boundary%fprec+Ice_ocean_boundary%calving)*hlf - &
+              Ice_ocean_boundary%t_flux - Ice_ocean_boundary%q_flux*hlv
 
-     net_hflx(:,:) = hflx(:,:) + qflux_adj(:,:) + qflux_restore_sst(:,:)
+       net_hflx(:,:) = hflx(:,:) + qflux_adj(:,:) + qflux_restore_sst(:,:)
 
-     Ocean%t_surf = Ocean%t_surf + dt_ocean*net_hflx/mlcp
+       Ocean_sfc%t_surf = Ocean_sfc%t_surf + dt_ocean*net_hflx/mlcp
      
 ! </PUBLICCOMMENT>     
-  end where
+      end where
 
 !   End of TK Mods Section
 
-    where (Ocean%mask .and. Ocean%t_surf < Tfreeze-0.054*mixed_layer_salin)
-        Ocean%frazil = (Tfreeze-0.054*mixed_layer_salin-Ocean%t_surf)*mlcp
-        Ocean%t_surf =  Tfreeze-0.054*mixed_layer_salin
-    else where
-        Ocean%frazil = 0.0
-    end where
+      where (Ocean_state%mask .and. Ocean_sfc%t_surf < Tfreeze-0.054*mixed_layer_salin)
+          Ocean_sfc%frazil = (Tfreeze-0.054*mixed_layer_salin-Ocean_sfc%t_surf)*mlcp
+          Ocean_sfc%t_surf =  Tfreeze-0.054*mixed_layer_salin
+      else where
+          Ocean_sfc%frazil = 0.0
+      end where
 
 !-----------------------------------------------------------------------
 
-    sst = 0.0; where (Ocean%mask) sst = Ocean%t_surf-Tfreeze
+      sst = 0.0; where (Ocean_state%mask) sst = Ocean_sfc%t_surf-Tfreeze
 
-    if (id_sst    > 0) &
-         sent = send_data(id_sst, sst, Ocean%Time, mask=Ocean%mask)
-    if (id_hflx   > 0) &
-         sent = send_data(id_hflx, hflx, Ocean%Time, mask=Ocean%mask)
-    if (id_swflx_nir_dir  > 0) &
-         sent = send_data(id_swflx_nir_dir, Ice_boundary%sw_flux_nir_dir, Ocean%Time, mask=Ocean%mask)
-    if (id_swflx_nir_dif  > 0) &
-         sent = send_data(id_swflx_nir_dif, Ice_boundary%sw_flux_nir_dif, Ocean%Time, mask=Ocean%mask)
-    if (id_swflx_vis_dir  > 0) &
-         sent = send_data(id_swflx_vis_dir, Ice_boundary%sw_flux_vis_dir, Ocean%Time, mask=Ocean%mask)
-    if (id_swflx_vis_dif  > 0) &
-         sent = send_data(id_swflx_vis_dif, Ice_boundary%sw_flux_vis_dif, Ocean%Time, mask=Ocean%mask)
-    if (id_lwflx  > 0) &
-         sent = send_data(id_lwflx, Ice_boundary%lw_flux, Ocean%Time, mask=Ocean%mask)
-    if (id_shflx  > 0) &
-         sent = send_data(id_shflx, -Ice_boundary%t_flux, Ocean%Time, mask=Ocean%mask)
-    if (id_lhflx  > 0) &
-         sent = send_data(id_lhflx, -Ice_boundary%q_flux*hlv, Ocean%Time, mask=Ocean%mask)
-    if (id_snwflx > 0) &
-         sent = send_data(id_snwflx, -Ice_boundary%fprec*hlf, Ocean%Time, mask=Ocean%mask)
-    if (id_frazil > 0) &
-         sent = send_data(id_frazil, Ocean%frazil/dt_ocean, Ocean%Time, &
-         mask=Ocean%mask)
+      if (id_sst    > 0) &
+           sent = send_data(id_sst, sst, Ocean_state%ocean_time, mask=Ocean_state%mask)
+      if (id_hflx   > 0) &
+           sent = send_data(id_hflx, hflx, Ocean_state%ocean_time, mask=Ocean_state%mask)
+      if (id_swflx_nir_dir  > 0) &
+           sent = send_data(id_swflx_nir_dir, Ice_ocean_boundary%sw_flux_nir_dir, Ocean_state%ocean_time, mask=Ocean_state%mask)
+      if (id_swflx_nir_dif  > 0) &
+           sent = send_data(id_swflx_nir_dif, Ice_ocean_boundary%sw_flux_nir_dif, Ocean_state%ocean_time, mask=Ocean_state%mask)
+      if (id_swflx_vis_dir  > 0) &
+           sent = send_data(id_swflx_vis_dir, Ice_ocean_boundary%sw_flux_vis_dir, Ocean_state%ocean_time, mask=Ocean_state%mask)
+      if (id_swflx_vis_dif  > 0) &
+           sent = send_data(id_swflx_vis_dif, Ice_ocean_boundary%sw_flux_vis_dif, Ocean_state%ocean_time, mask=Ocean_state%mask)
+      if (id_lwflx  > 0) &
+           sent = send_data(id_lwflx, Ice_ocean_boundary%lw_flux, Ocean_state%ocean_time, mask=Ocean_state%mask)
+      if (id_shflx  > 0) &
+           sent = send_data(id_shflx, -Ice_ocean_boundary%t_flux, Ocean_state%ocean_time, mask=Ocean_state%mask)
+      if (id_lhflx  > 0) &
+           sent = send_data(id_lhflx, -Ice_ocean_boundary%q_flux*hlv, Ocean_state%ocean_time, mask=Ocean_state%mask)
+      if (id_snwflx > 0) &
+           sent = send_data(id_snwflx, -Ice_ocean_boundary%fprec*hlf, Ocean_state%ocean_time, mask=Ocean_state%mask)
+      if (id_frazil > 0) &
+           sent = send_data(id_frazil, Ocean_sfc%frazil/dt_ocean, Ocean_state%ocean_time, &
+           mask=Ocean_state%mask)
 
 ! TK mods
-    if (do_qflux_adj) then
-      if (id_qflx_adj   > 0) &
-         sent = send_data(id_qflx_adj, qflux_adj, Ocean%Time, mask=Ocean%mask)
-    end if      
+      if (do_qflux_adj) then
+        if (id_qflx_adj   > 0) &
+           sent = send_data(id_qflx_adj, qflux_adj, Ocean_state%ocean_time, mask=Ocean_state%mask)
+      end if      
    
-    if (do_restore_sst) then
-      if (id_qflux_restore_sst   > 0) &
-         sent = send_data(id_qflux_restore_sst, qflux_restore_sst, Ocean%Time, mask=Ocean%mask)
-    end if      
+      if (do_restore_sst) then
+        if (id_qflux_restore_sst   > 0) &
+           sent = send_data(id_qflux_restore_sst, qflux_restore_sst, Ocean_state%ocean_time, mask=Ocean_state%mask)
+      end if      
    
-    if (do_qflux_adj .or. do_restore_sst) then
-      if (id_net_hflx   > 0) &
-         sent = send_data(id_net_hflx, net_hflx, Ocean%Time, mask=Ocean%mask)
-    end if      
+      if (do_qflux_adj .or. do_restore_sst) then
+        if (id_net_hflx   > 0) &
+           sent = send_data(id_net_hflx, net_hflx, Ocean_state%ocean_time, mask=Ocean_state%mask)
+      end if      
 
   end subroutine update_ocean_model
 ! </SUBROUTINE>
@@ -673,33 +727,69 @@ contains
 
 
 ! <PUBLICROUTINE>
-  subroutine ocean_model_end (Ocean)
+  subroutine ocean_model_end (Ocean_sfc, Ocean_state, Time)
 
-    type (ocean_data_type), intent(in) :: &
-                     Ocean        ! Ocean definition variable
+    type (ocean_public_type),           intent(inout) :: &
+                     Ocean_sfc        ! Ocean definition variable
+    type (ocean_state_type),            pointer       :: &
+                     Ocean_state      ! Internal ocean state
+    type (time_type),                   intent(in)    :: &
+                     Time             ! Model time, used for writing restarts
 ! </PUBLICROUTINE>
     integer :: yr, mo, dy, hr, mn, sc
-
     integer :: unit
 
 !    ---- set domain for global i/o ----
-    call set_domain ( Ocean%Domain )
+    call set_domain ( Ocean_sfc%Domain )
 
     unit = open_restart_file ('RESTART/ocean_model.res','write')
 
-    call write_data ( unit, Ocean%t_surf )
-    call write_data ( unit, Ocean%u_surf )
-    call write_data ( unit, Ocean%v_surf )
-    call write_data ( unit, Ocean%frazil )
+    call write_data ( unit, Ocean_sfc%t_surf )
+    call write_data ( unit, Ocean_sfc%u_surf )
+    call write_data ( unit, Ocean_sfc%v_surf )
+    call write_data ( unit, Ocean_sfc%frazil )
 
     call close_file (unit)
+
     module_is_initialized = .FALSE.
     
   end subroutine ocean_model_end
 ! </SUBROUTINE>
+ 
 
-  subroutine ocean_diagnostics (Ocean, Time)
-    type (ocean_data_type), intent(in) :: Ocean
+! <SUBROUTINE NAME="ocean_model_save_restart">
+
+!   <OVERVIEW>
+!     Routine to save ocean restart files.
+!   </OVERVIEW>
+
+!   <DESCRIPTION>
+!     This routine writes restart data to restart files.
+!     It exists for incremental checkpointing, as well as
+!     writing restart files at the end of the run from 
+!     ocean_model_end.
+!   </DESCRIPTION>
+
+
+! <PUBLICROUTINE>
+  subroutine ocean_model_save_restart(Ocean_state, Time, directory, filename_suffix)
+    type(ocean_state_type),     pointer    :: &
+              Ocean_state     ! Internal ocean state
+    type(time_type),            intent(in) :: &
+              Time            ! Model time at this call. Needed for mpp_write calls.
+    character(len=*), optional, intent(in) :: &
+              directory       ! Optional directory into which to write restart files
+    character(len=*), optional, intent(in) :: &
+              filename_suffix ! Optional suffix (e.g., a time-stamp) to append
+                              ! to the restart file names
+! </PUBLICROUTINE>
+    return
+  end subroutine ocean_model_save_restart
+! </SUBROUTINE>
+
+  
+  subroutine ocean_diagnostics (Ocean_sfc, Time)
+    type (ocean_public_type), intent(in) :: Ocean_sfc
     type (time_type), intent(in) :: Time
 
 ! TK mods on 8/30/04:  needed to produce modulo netcdf output for ocean model.
@@ -707,17 +797,17 @@ contains
     integer id_xb, id_xt, id_yb, id_yt
 
 !     id_xt = diag_axis_init('xto', (xb1d(1:im)+xb1d(2:im+1))/2, 'degrees_E', 'x', &
-!          set_name='ocean', Domain2=Ocean%Domain )
+!          set_name='ocean', Domain2=Ocean_sfc%Domain )
 !     id_yt = diag_axis_init('yto', (yb1d(1:jm)+yb1d(2:jm+1))/2, 'degrees_N', 'y', &
-!          set_name='ocean', Domain2=Ocean%Domain )
+!          set_name='ocean', Domain2=Ocean_sfc%Domain )
      id_xb = diag_axis_init('xb', xb1d, 'degrees_E', 'X', 'longitude', &
-                                    set_name='ocean',Domain2=Ocean%Domain )
+                                    set_name='ocean',Domain2=Ocean_sfc%Domain )
      id_xt = diag_axis_init('xto', (xb1d(1:im)+xb1d(2:im+1))/2, 'degrees_E', 'x', &
-          'longitude',set_name='ocean',edges=id_xb,Domain2=Ocean%Domain )
+          'longitude',set_name='ocean',edges=id_xb,Domain2=Ocean_sfc%Domain )
      id_yb = diag_axis_init('yb', yb1d, 'degrees_N', 'Y', 'latitude', &
-                                   set_name='ocean',Domain2=Ocean%Domain )
+                                   set_name='ocean',Domain2=Ocean_sfc%Domain )
      id_yt = diag_axis_init('yto', (yb1d(1:jm)+yb1d(2:jm+1))/2, 'degrees_N', 'y', &
-          'latitude',set_name='ocean',edges=id_yb,Domain2=Ocean%Domain )
+          'latitude',set_name='ocean',edges=id_yb,Domain2=Ocean_sfc%Domain )
 
     axt  = (/ id_xt, id_yt       /);
 
@@ -812,7 +902,7 @@ contains
 
     character(LEN=*),             intent(IN)    :: file_name  
     type(ice_ocean_boundary_type),intent(INOUT) :: iob
-    type(ocean_data_type),        intent(IN)    :: Ocean
+    type(ocean_public_type),      intent(IN)    :: Ocean
 ! </PUBLICROUTINE>
 
 !   <ERROR MSG="ocean_mixed_layer model cannot run concurrently." STATUS="FATAL">
@@ -845,7 +935,7 @@ contains
 
     character(LEN=*),             intent(IN) :: file_name  
     type(ice_ocean_boundary_type),intent(IN) :: iob
-    type(ocean_data_type),        intent(IN) :: Ocean
+    type(ocean_public_type),      intent(IN) :: Ocean
 ! </PUBLICROUTINE>
 
 !   <ERROR MSG="ocean_mixed_layer model cannot run concurrently." STATUS="FATAL">
@@ -884,15 +974,21 @@ contains
 ! </SUBROUTINE>
 
 ! dummy interface for ESM coupler
-subroutine ocean_model_init_sfc(Ocean)
+subroutine ocean_model_init_sfc(Ocean_state,Ocean)
 
-type(ocean_data_type), intent(in)       :: Ocean
-
+    type(ocean_state_type),  pointer             :: Ocean_state
+    type(ocean_public_type), intent(inout)       :: Ocean
+    
 return
 end subroutine ocean_model_init_sfc
 
-subroutine ocean_model_flux_init
+subroutine ocean_model_flux_init(Ocean_state)
+  type(ocean_state_type), pointer :: Ocean_state  ! Internal ocean state
 
+  if (.not.associated(Ocean_state)) then
+    allocate(Ocean_state)
+    Ocean_state%is_ocean_pe = .false.
+  endif
 return
 end subroutine ocean_model_flux_init
 
@@ -980,17 +1076,31 @@ end subroutine get_heat_flux_adj
 !#######################################################################
 ! dummy routine
 
-subroutine ocean_stock_pe(Ocean, index, value, time_index)
-type(ocean_data_type), intent(in) :: Ocean
-integer,               intent(in) :: index
-real,                  intent(out) :: value
-integer, optional,     intent(in)  :: time_index
+subroutine ocean_stock_pe(Ocean_state, index, value, time_index)
+! Right now this is a dummy subroutine.
+use stock_constants_mod, only : ISTOCK_WATER, ISTOCK_HEAT
+type(ocean_state_type), pointer     :: Ocean_state    ! internal ocean state
+integer,               intent(in)   :: index
+real,                  intent(out)  :: value
+integer, optional,     intent(in)   :: time_index
 
-value = 0.0
-if(.not.stock_warning_issued) then
-   call error_mesg('ocean_stock_pe','Stocks not yet implemented. Returning zero.',WARNING)
-   stock_warning_issued = .true.
-endif
+  integer :: i, j, k
+
+  value = 0.0
+
+  if (.not.associated(Ocean_state)) return
+  if (.not.Ocean_state%is_ocean_pe) return
+
+  if(.not.stock_warning_issued) then
+     call error_mesg('ocean_stock_pe','Stocks not yet implemented. Returning zero.',WARNING)
+     stock_warning_issued = .true.
+  endif
+
+  select case (index)
+    case (ISTOCK_WATER) ; value = 0.0
+    case (ISTOCK_HEAT) ; value = 0.0
+    case default ; value = 0.0
+  end select
 
 end subroutine ocean_stock_pe
 !#######################################################################
