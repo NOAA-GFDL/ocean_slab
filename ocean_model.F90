@@ -183,12 +183,12 @@ module ocean_model_mod
   public :: ocean_model_init, ocean_model_end, update_ocean_model,    &
             read_ice_ocean_boundary, write_ice_ocean_boundary, ocean_stock_pe,&
             init_default_ice_ocean_boundary, ocean_model_init_sfc,    &
-            ocean_model_flux_init, ocean_model_save_restart
+            ocean_model_flux_init, ocean_model_save_restart, ocean_model_restart
 !            get_heat_flux_adj        ! TK Mod (make not public) 7/24/03
 
 !-----------------------------------------------------------------------
-character(len=128), parameter :: version = '$Id: ocean_model.F90,v 16.0 2008/07/30 22:34:57 fms Exp $'
-character(len=128), parameter :: tagname = '$Name: perth $'
+character(len=128), parameter :: version = '$Id: ocean_model.F90,v 16.0.2.2 2008/09/05 15:35:46 z1l Exp $'
+character(len=128), parameter :: tagname = '$Name: perth_2008_10 $'
 
 ! <PUBLICTYPE>
   type, public :: ocean_public_type
@@ -756,6 +756,26 @@ contains
   end subroutine ocean_model_end
 ! </SUBROUTINE>
  
+!#######################################################################
+! <SUBROUTINE NAME="ocean_model_restart">
+!
+! <DESCRIPTION>
+! dummy interface.
+! Arguments: 
+!   timestamp (optional, intent(in)) : A character string that represents the model time, 
+!                                      used for writing restart. timestamp will append to
+!                                      the any restart file name as a prefix. 
+! </DESCRIPTION>
+!
+  subroutine ocean_model_restart(Ocean_state, timestamp)
+     type(ocean_state_type),    pointer     :: Ocean_state
+     character(len=*), intent(in), optional :: timestamp
+
+    call error_mesg('ocean_model_restart(ocean_model_mod)', &
+                     'intermediate restart capability is not implemented for this model', FATAL)
+
+  end subroutine ocean_model_restart
+! </SUBROUTINE> NAME="ocean_model_restart"
 
 ! <SUBROUTINE NAME="ocean_model_save_restart">
 
