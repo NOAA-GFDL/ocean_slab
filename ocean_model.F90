@@ -186,9 +186,17 @@ module ocean_model_mod
             ocean_model_flux_init, ocean_model_save_restart, ocean_model_restart
 !            get_heat_flux_adj        ! TK Mod (make not public) 7/24/03
 
+public    ocean_model_data_get
+interface ocean_model_data_get
+   module procedure ocean_model_data1D_get 
+   module procedure ocean_model_data2D_get 
+end interface
+
 !-----------------------------------------------------------------------
-character(len=128), parameter :: version = '$Id: ocean_model.F90,v 16.0.2.2 2008/09/05 15:35:46 z1l Exp $'
-character(len=128), parameter :: tagname = '$Name: perth_2008_10 $'
+
+character(len=128), parameter :: version = '$Id: ocean_model.F90,v 17.0 2009/07/21 03:10:07 fms Exp $'
+character(len=128), parameter :: tagname = '$Name: quebec $'
+
 
 ! <PUBLICTYPE>
   type, public :: ocean_public_type
@@ -201,7 +209,8 @@ character(len=128), parameter :: tagname = '$Name: perth_2008_10 $'
           frazil =>NULL(), &      !  energy flux of frazil formation.
                                   !     unit:  when divided by dt_ocean, unit is W/m2
           u_surf =>NULL(), &      !  zonal ocean current (= 0 at present in this model)
-          v_surf =>NULL()         !  meridional ocean current (= 0 at present in this model)
+          area   =>NULL() , &
+         v_surf =>NULL()         !  meridional ocean current (= 0 at present in this model)
      logical, pointer, dimension(:,:) :: maskmap =>NULL()! A pointer to an array indicating which
                                                          ! logical processors are actually used for
                                                          ! the ocean code. The other logical
@@ -261,10 +270,10 @@ character(len=128), parameter :: tagname = '$Name: perth_2008_10 $'
                                       fprec =>NULL()        ! mass flux of frozen precipitation (Kg/m2/s)
      real, dimension(:,:), pointer :: runoff =>NULL(), &    ! mass flux of liquid runoff (Kg/m2/s)
                                       calving =>NULL()      ! mass flux of frozen runoff (Kg/m2/s)
-
-
      real, dimension(:,:), pointer :: p =>NULL()   ! pressure on the surface of the ocean (Pa) 
                                                    ! (Not used in mixed layer model)
+     real, pointer, dimension(:,:) :: runoff_hflx     =>NULL() ! heat flux of liquid runoff (kg/m2/s) 
+     real, pointer, dimension(:,:) :: calving_hflx    =>NULL() ! heat flux of frozen runoff (kg/m2/s) 
      integer :: xtype             !REGRID, REDIST or DIRECT
      type(coupler_2d_bc_type)      :: fluxes  ! array of fields used for additional tracers
   end type ice_ocean_boundary_type
@@ -1124,5 +1133,26 @@ integer, optional,     intent(in)   :: time_index
 
 end subroutine ocean_stock_pe
 !#######################################################################
+subroutine ocean_model_data2D_get(OS,Ocean, name, array2D,isc,jsc)
+  type(ocean_state_type),     pointer    :: OS
+  type(ocean_public_type),    intent(in) :: Ocean
+  character(len=*)          , intent(in) :: name
+  real, dimension(isc:,jsc:), intent(out):: array2D
+  integer                   , intent(in) :: isc,jsc
+  
+  array2D(isc:,jsc:) = 0.0
+  
+end subroutine ocean_model_data2D_get
+
+subroutine ocean_model_data1D_get(OS,Ocean, name, value)
+  type(ocean_state_type),     pointer    :: OS
+  type(ocean_public_type),    intent(in) :: Ocean
+  character(len=*)          , intent(in) :: name
+  real                      , intent(out):: value
+
+  value = 0.0
+
+end subroutine ocean_model_data1D_get
+
 
 end module ocean_model_mod
