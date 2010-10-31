@@ -183,7 +183,8 @@ module ocean_model_mod
   public :: ocean_model_init, ocean_model_end, update_ocean_model,    &
             read_ice_ocean_boundary, write_ice_ocean_boundary, ocean_stock_pe,&
             init_default_ice_ocean_boundary, ocean_model_init_sfc,    &
-            ocean_model_flux_init, ocean_model_save_restart, ocean_model_restart
+            ocean_model_flux_init, ocean_model_save_restart, ocean_model_restart, &
+            ocean_public_type_chksum, ice_ocn_bnd_type_chksum
 !            get_heat_flux_adj        ! TK Mod (make not public) 7/24/03
 
 public    ocean_model_data_get
@@ -194,8 +195,8 @@ end interface
 
 !-----------------------------------------------------------------------
 
-character(len=128), parameter :: version = '$Id: ocean_model.F90,v 17.0 2009/07/21 03:10:07 fms Exp $'
-character(len=128), parameter :: tagname = '$Name: riga_201006 $'
+character(len=128), parameter :: version = '$Id: ocean_model.F90,v 17.0.4.1 2010/08/13 19:40:16 sdu Exp $'
+character(len=128), parameter :: tagname = '$Name: riga_201012 $'
 
 
 ! <PUBLICTYPE>
@@ -1154,5 +1155,79 @@ subroutine ocean_model_data1D_get(OS,Ocean, name, value)
 
 end subroutine ocean_model_data1D_get
 
+! Subroutines for calculating checksums
+SUBROUTINE ocean_public_type_chksum(id, timestep, bnd_type)
+  USE fms_mod, ONLY: stdout
+  USE mpp_mod, ONLY: mpp_chksum
+
+  CHARACTER(len=*), INTENT(in) :: id
+  INTEGER, INTENT(in) :: timestep
+  TYPE(ocean_public_type), INTENT(in) :: bnd_type
+
+  INTEGER :: n, m, outunit
+
+  outunit = stdout()
+100 FORMAT("CHECKSUM::",A32," = ",Z20)
+101 FORMAT("CHECKSUM::",A16,A,"%",A," = ",Z20)
+
+  WRITE (outunit,*) 'BEGIN CHECKSUM(ocean_public_type):: ', id, timestep
+  WRITE (outunit,100) 'ocean_public_type%t_surf ', mpp_chksum(bnd_type%t_surf)
+  WRITE (outunit,100) 'ocean_public_type%s_surf ', mpp_chksum(bnd_type%s_surf)
+  WRITE (outunit,100) 'ocean_public_type%sea_lev', mpp_chksum(bnd_type%sea_lev)
+  WRITE (outunit,100) 'ocean_public_type%frazil ', mpp_chksum(bnd_type%frazil)
+  WRITE (outunit,100) 'ocean_public_type%u_surf ', mpp_chksum(bnd_type%u_surf)
+  WRITE (outunit,100) 'ocean_public_type%area   ', mpp_chksum(bnd_type%area)
+  WRITE (outunit,100) 'ocean_public_type%v_surf ', mpp_chksum(bnd_type%v_surf)
+
+  DO n = 1, bnd_type%fields%num_bcs
+     DO m = 1, bnd_type%fields%bc(n)%num_fields
+        WRITE (outunit,101) 'ocean_public_type%', TRIM(bnd_type%fields%bc(n)%name),&
+             & TRIM(bnd_type%fields%bc(n)%field(m)%name),&
+             & mpp_chksum(bnd_type%fields%bc(n)%field(m)%values)
+     END DO
+  END DO
+END SUBROUTINE ocean_public_type_chksum
+
+SUBROUTINE ice_ocn_bnd_type_chksum(id, timestep, bnd_type)
+  USE fms_mod, ONLY: stdout
+  USE mpp_mod, ONLY: mpp_chksum
+
+  CHARACTER(len=*), INTENT(in) :: id
+  INTEGER, INTENT(in) :: timestep
+  TYPE(ice_ocean_boundary_type), INTENT(in) :: bnd_type
+
+  INTEGER :: n, m, outunit
+
+  outunit = stdout()
+100 FORMAT("CHECKSUM::",A32," = ",Z20)
+101 FORMAT("CHECKSUM::",A16,A,"%",A," = ",Z20)
+
+  WRITE (outunit,*) 'BEGIN CHECKSUM(ice_ocean_boundary_type):: ', id, timestep
+  WRITE (outunit,100) 'ice_ocean_boundary_type%u_flux         ', mpp_chksum(bnd_type%u_flux)
+  WRITE (outunit,100) 'ice_ocean_boundary_type%v_flux         ', mpp_chksum(bnd_type%v_flux)
+  WRITE (outunit,100) 'ice_ocean_boundary_type%t_flux         ', mpp_chksum(bnd_type%t_flux)
+  WRITE (outunit,100) 'ice_ocean_boundary_type%q_flux         ', mpp_chksum(bnd_type%q_flux)
+  WRITE (outunit,100) 'ice_ocean_boundary_type%salt_flux      ', mpp_chksum(bnd_type%salt_flux)
+  WRITE (outunit,100) 'ice_ocean_boundary_type%lw_flux        ', mpp_chksum(bnd_type%lw_flux)
+  WRITE (outunit,100) 'ice_ocean_boundary_type%sw_flux_nir_dir', mpp_chksum(bnd_type%sw_flux_nir_dir)
+  WRITE (outunit,100) 'ice_ocean_boundary_type%sw_flux_nir_dif', mpp_chksum(bnd_type%sw_flux_nir_dif)
+  WRITE (outunit,100) 'ice_ocean_boundary_type%sw_flux_vis_dir', mpp_chksum(bnd_type%sw_flux_vis_dir)
+  WRITE (outunit,100) 'ice_ocean_boundary_type%sw_flux_vis_dif', mpp_chksum(bnd_type%sw_flux_vis_dif)
+  WRITE (outunit,100) 'ice_ocean_boundary_type%lprec          ', mpp_chksum(bnd_type%lprec)
+  WRITE (outunit,100) 'ice_ocean_boundary_type%fprec          ', mpp_chksum(bnd_type%fprec)
+  WRITE (outunit,100) 'ice_ocean_boundary_type%runoff         ', mpp_chksum(bnd_type%runoff)
+  WRITE (outunit,100) 'ice_ocean_boundary_type%calving        ', mpp_chksum(bnd_type%calving)
+  WRITE (outunit,100) 'ice_ocean_boundary_type%p              ', mpp_chksum(bnd_type%p)
+  WRITE (outunit,100) 'ice_ocean_boundary_type%runoff_hflx    ', mpp_chksum(bnd_type%runoff_hflx)
+  WRITE (outunit,100) 'ice_ocean_boundary_type%calving_hflx   ', mpp_chksum(bnd_type%runoff_hflx)
+
+  DO n = 1, bnd_type%fluxes%num_bcs
+     DO m = 1, bnd_type%fluxes%bc(n)%num_fields
+        WRITE (outunit,101) 'ice_ocean_boundary_type%', TRIM(bnd_type%fluxes%bc(n)%name),&
+             & TRIM(bnd_type%fluxes%bc(n)%field(m)%name),&
+             & mpp_chksum(bnd_type%fluxes%bc(n)%field(m)%values)
+     END DO
+  END DO
+END SUBROUTINE ice_ocn_bnd_type_chksum
 
 end module ocean_model_mod
