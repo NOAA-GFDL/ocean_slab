@@ -196,7 +196,7 @@ end interface
 !-----------------------------------------------------------------------
 
 character(len=128), parameter :: version = '$Id: ocean_model.F90,v 17.0.4.1 2010/08/13 19:40:16 sdu Exp $'
-character(len=128), parameter :: tagname = '$Name: riga_201012 $'
+character(len=128), parameter :: tagname = '$Name: riga_201104 $'
 
 
 ! <PUBLICTYPE>
