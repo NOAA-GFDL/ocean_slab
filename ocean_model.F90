@@ -196,7 +196,7 @@ end interface
 !-----------------------------------------------------------------------
 
 character(len=128), parameter :: version = '$Id: ocean_model.F90,v 19.0 2012/01/06 21:15:41 fms Exp $'
-character(len=128), parameter :: tagname = '$Name: siena_201203 $'
+character(len=128), parameter :: tagname = '$Name: siena_201204 $'
 
 
 ! <PUBLICTYPE>
