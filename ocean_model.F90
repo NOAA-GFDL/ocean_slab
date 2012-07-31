@@ -195,8 +195,8 @@ end interface
 
 !-----------------------------------------------------------------------
 
-character(len=128), parameter :: version = '$Id: ocean_model.F90,v 19.0 2012/01/06 21:15:41 fms Exp $'
-character(len=128), parameter :: tagname = '$Name: siena_201204 $'
+character(len=128), parameter :: version = '$Id: ocean_model.F90,v 19.0.2.1 2012/05/23 19:00:51 Seth.Underwood Exp $'
+character(len=128), parameter :: tagname = '$Name: siena_201207 $'
 
 
 ! <PUBLICTYPE>
@@ -277,6 +277,7 @@ character(len=128), parameter :: tagname = '$Name: siena_201204 $'
      real, pointer, dimension(:,:) :: calving_hflx    =>NULL() ! heat flux of frozen runoff (kg/m2/s) 
      integer :: xtype             !REGRID, REDIST or DIRECT
      type(coupler_2d_bc_type)      :: fluxes  ! array of fields used for additional tracers
+     real, pointer, dimension(:,:) :: mi              =>NULL() ! mass of overlying sea ice 
   end type ice_ocean_boundary_type
 ! </PUBLICTYPE>
 
