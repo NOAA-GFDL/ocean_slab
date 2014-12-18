@@ -94,10 +94,20 @@
 !                    argument Ice_boundary was renamed to Ice_ocean_boundary. A new subroutine,
 !                    ocean_model_save_restart, has been added for incremental
 !                    checkpointing. These changes bitwise reproduce answers.
+!
+!     sdu  11/30/08  modified code to allow use of the mosiac gridspec type.
+!
+!     LAT  3/6/09    Added option to restore the SST to historical (time varying) data, rather
+!                    than climatological data. At this time, the historical data is 
+!                    HadISST1_SST_Dec1869-2004_1x1.nc. This is controlled via a namelist option,
+!                    do_restore_histsst. For backward compatibility, do_restore_sst uses the
+!                    climatological SST data. A fatal error will result if both of these
+!                    namelists are set to true. The new diagnostic, sst_histobs, was created. 
+
 
 module ocean_model_mod
 
-  use    constants_mod, only:  Tfreeze, hlv, hlf, pi
+  use    constants_mod, only:  Tfreeze, hlv, hlf, pi, rho0r   ! MS mod
 
   use time_manager_mod, only: time_type, operator(+), operator(>), get_date, &
                               get_time, set_time
@@ -110,12 +120,19 @@ module ocean_model_mod
 
   use mpp_parameter_mod, only: AGRID, BGRID_NE, CGRID_NE, BGRID_SW, CGRID_SW
 
-  use fms_mod, only: open_namelist_file, close_file, check_nml_error, error_mesg, &
+  use fms_mod, only: close_file, check_nml_error, error_mesg, NOTE, &
                      WARNING, FATAL, write_version_number, stdlog, open_restart_file, &
                      file_exist, read_data, write_data, set_domain, mpp_pe,       &
                      mpp_root_pe, open_restart_file
 
   use diag_manager_mod, only: diag_axis_init, register_diag_field, send_data
+#ifdef INTERNAL_FILE_NML
+  USE mpp_mod, ONLY: input_nml_file
+#else
+  USE fms_mod, ONLY: open_namelist_file
+#endif
+
+  use ocean_grids_mod, only: ocean_grids_init, set_ocean_grid_size, set_ocean_hgrid_arrays
 
 !   TK Mod: do not use ice_spec version of get_sea_surface in the
 !      ocean model.  It has its own version (for data override).
@@ -194,10 +211,8 @@ interface ocean_model_data_get
 end interface
 
 !-----------------------------------------------------------------------
-
-character(len=128), parameter :: version = '$Id: ocean_model.F90,v 20.0 2013/12/13 23:43:43 fms Exp $'
-character(len=128), parameter :: tagname = '$Name: tikal_201409 $'
-
+character(len=128), parameter :: version = '$Id: ocean_model.F90,v 21.0 2014/12/15 21:58:30 fms Exp $'
+character(len=128), parameter :: tagname = '$Name: ulm $'
 
 ! <PUBLICTYPE>
   type, public :: ocean_public_type
@@ -211,7 +226,7 @@ character(len=128), parameter :: tagname = '$Name: tikal_201409 $'
                                   !     unit:  when divided by dt_ocean, unit is W/m2
           u_surf =>NULL(), &      !  zonal ocean current (= 0 at present in this model)
           area   =>NULL() , &
-         v_surf =>NULL()         !  meridional ocean current (= 0 at present in this model)
+          v_surf =>NULL()         !  meridional ocean current (= 0 at present in this model)
      logical, pointer, dimension(:,:) :: maskmap =>NULL()! A pointer to an array indicating which
                                                          ! logical processors are actually used for
                                                          ! the ocean code. The other logical
@@ -275,9 +290,10 @@ character(len=128), parameter :: tagname = '$Name: tikal_201409 $'
                                                    ! (Not used in mixed layer model)
      real, pointer, dimension(:,:) :: runoff_hflx     =>NULL() ! heat flux of liquid runoff (kg/m2/s) 
      real, pointer, dimension(:,:) :: calving_hflx    =>NULL() ! heat flux of frozen runoff (kg/m2/s) 
-     integer :: xtype             !REGRID, REDIST or DIRECT
-     type(coupler_2d_bc_type)      :: fluxes  ! array of fields used for additional tracers
      real, pointer, dimension(:,:) :: mi              =>NULL() ! mass of overlying sea ice 
+     integer                       :: wind_stagger = -999      ! member needed by coupler for SIS2. Not used.
+     integer                       :: xtype   ! REGRID, REDIST or DIRECT
+     type(coupler_2d_bc_type)      :: fluxes  ! array of fields used for additional tracers
   end type ice_ocean_boundary_type
 ! </PUBLICTYPE>
 
@@ -292,6 +308,8 @@ character(len=128), parameter :: tagname = '$Name: tikal_201409 $'
              id_lwflx, id_shflx, id_lhflx, id_snwflx, id_frazil       
   integer :: id_qflx_adj, id_qflux_restore_sst, id_net_hflx     ! TK Mod
   integer :: id_sst_obs     ! TK mod
+  integer :: id_sst_histobs ! LAT mod: 3/6/09 - historical SST diagnostic
+  integer :: id_pme, id_river     ! MS mod
 
   logical :: sent
   real    :: mlcp
@@ -305,6 +323,7 @@ character(len=128), parameter :: tagname = '$Name: tikal_201409 $'
   integer :: layout(2)=(/0,0/)
   logical :: do_qflux_adj     = .false.       ! TK mod
   logical :: do_restore_sst   = .false.       ! TK mod
+  logical :: do_restore_histsst = .false.     ! LAT mod: 3/6/09 historical SST
   real    :: sst_restore_timescale   =  5.0   ! TK mod; restoring time scale for SST in days
 
 ! <NAMELIST NAME="ocean_model_nml">
@@ -328,6 +347,11 @@ character(len=128), parameter :: tagname = '$Name: tikal_201409 $'
 !         TYPE="logical" DEFAULT=".false.">
 !     Restore mixed layer temperature toward observed SST?
 !   </DATA>
+!   <DATA NAME="do_restore_histsst" UNITS=" "
+!         TYPE="logical" DEFAULT=".false.">
+!     Restore mixed layer temperature toward observed historical SST? In this
+!     case, the HadISST1_SST_Dec1869-2004_1x1.nc data.
+!   </DATA>
 !   <DATA NAME="sst_restore_timescale" UNITS="days"
 !         TYPE="real" DEFAULT="5.0.">
 !     Time scale for mixed layer temperature restoring (if used)
@@ -335,7 +359,9 @@ character(len=128), parameter :: tagname = '$Name: tikal_201409 $'
 ! </NAMELIST>
 
   namelist /ocean_model_nml/ mixed_layer_depth, mixed_layer_salin, layout, &
-                             do_qflux_adj, do_restore_sst, sst_restore_timescale  ! TK Mod
+                             do_qflux_adj, do_restore_sst, do_restore_histsst,&
+                             sst_restore_timescale  ! TK Mod
+                             ! LAT Mod: 3/6/09 - added do_restore_histsst
 
 !-----------------------------------------------------------------------
 !-------- mpp domain2d types ---------
@@ -383,6 +409,11 @@ contains
 !
 ! read namelist
 !
+#ifdef INTERNAL_FILE_NML
+    READ (input_nml_file, NML=ocean_model_nml, IOSTAT=io)
+    IF ( io > 0 ) CALL error_mesg('ocean_model_mod',&
+         & 'Error reading internal namelist ocean_model_nml.', FATAL)
+#else
     unit = open_namelist_file()
     ierr=1
     do while (ierr /= 0)
@@ -390,27 +421,18 @@ contains
       ierr = check_nml_error (io, 'ocean_model_nml')
     enddo
 10  call close_file (unit)
+#endif
 !
 ! write version number and namelist
 !
     call write_version_number(version, tagname)
-    if ( mpp_pe() == mpp_root_pe() ) write (stdlog(), nml=ocean_model_nml)
+    unit = stdlog()
+    if ( mpp_pe() == mpp_root_pe() ) write (unit, nml=ocean_model_nml)
 
-    rcode = nf_open('INPUT/grid_spec.nc',0,ncid)
-!   <ERROR MSG="cannot open INPUT/grid_spec.nc" STATUS="FATAL">
-!     Grid specification file could not be opened.
-!   </ERROR>
-    if (rcode/=0) call error_mesg ('ocean_model_mod', &
-         'cannot open INPUT/grid_spec.nc', FATAL)
-    rcode = nf_inq_varid(ncid, 'wet', varid)
-!   <ERROR MSG="cannot find wet on INPUT/grid_spec.nc" STATUS="FATAL">
-!     The wet field could not be located on the grid specification file.
-!   </ERROR>
-    if (rcode/=0) call error_mesg ('ocean_model_mod', &
-         'cannot find wet on INPUT/grid_spec.nc', FATAL)
-    rcode = nf_inq_vardimid(ncid, varid, dims)
-    rcode = nf_inq_dimlen(ncid, dims(1), im)
-    rcode = nf_inq_dimlen(ncid, dims(2), jm)
+! Initilize the grid
+    call ocean_grids_init()
+    call set_ocean_grid_size(im, jm, 'INPUT/grid_spec.nc')
+
 !
 ! set up domains
 !
@@ -425,33 +447,14 @@ contains
     call mpp_get_compute_domain( Ocean_sfc%Domain, is, ie, js, je )
 
     allocate ( rmask (is:ie, js:je), Ocean_state%mask (is:ie, js:je) )
-    allocate ( geo_lon  (is:ie  , js:je  ), geo_lat  (is:ie  , js:je  ) )
+    allocate ( geo_lonv (1:im+1,1:jm+1), geo_latv (1:im+1,1:jm+1) )
 
-    start = 1; nread = 1;
-    start(1) = is; nread(1) = ie-is+1;
-    start(2) = js; nread(2) = je-js+1;
-    rcode = nf_get_vara_double(ncid, varid, start, nread, rmask)
+    call set_ocean_hgrid_arrays(geo_lonv, geo_latv, rmask, Ocean_sfc%Domain)
+
     Ocean_state%mask = .false.; where (rmask > 0.5) Ocean_state%mask = .true.
     deallocate ( rmask )
 
-    allocate ( geo_lonv (1:im+1,1:jm+1), geo_latv (1:im+1,1:jm+1) )
-    start = 1; nread = 1;
-    nread(1) = im+1;
-    nread(2) = jm+1;
-    rcode = nf_inq_varid(ncid, 'geo_lonc', varid)
-!   <ERROR MSG="cannot find geo_lonc on INPUT/grid_spec.nc" STATUS="FATAL">
-!     The geo_lonc field could not be located on the grid specification file.
-!   </ERROR>
-    if (rcode/=0) call error_mesg ('ocean_model_mod', &
-         'cannot find geo_lonc on INPUT/grid_spec.nc', FATAL)
-    rcode = nf_get_vara_double(ncid, varid, start, nread, geo_lonv)
-    rcode = nf_inq_varid(ncid, 'geo_latc', varid)
-!   <ERROR MSG="cannot find geo_latc on INPUT/grid_spec.nc" STATUS="FATAL">
-!     The geo_latc field could not be located on the grid specification file.
-!   </ERROR>
-    if (rcode/=0) call error_mesg ('ocean_model_mod', &
-         'cannot find geo_latc on INPUT/grid_spec.nc', FATAL)
-    rcode = nf_get_vara_double(ncid, varid, start, nread, geo_latv)
+    allocate ( geo_lon  (is:ie  , js:je  ), geo_lat  (is:ie  , js:je  ) )
 
     geo_lon = (geo_lonv(is:ie,js:je)    +geo_lonv(is+1:ie+1,js:je) &             
          +geo_lonv(is:ie,js+1:je+1)+geo_lonv(is+1:ie+1,js+1:je+1))/4
@@ -561,6 +564,7 @@ contains
     real, dimension(size(Ocean_state%mask,1),size(Ocean_state%mask,2)) :: sst, hflx
     real, dimension(size(Ocean_state%mask,1),size(Ocean_state%mask,2)) :: qflux_restore_sst, & ! TK mod  
                                                               qflux_adj, net_hflx  ! TK Mod
+    real, dimension(size(Ocean_state%mask,1),size(Ocean_state%mask,2)) :: pme, river           ! MS mod
     real    :: dt_ocean
     integer :: dy, sc
     
@@ -594,6 +598,8 @@ contains
       !</ERROR>
          call error_mesg( 'Update_ocean_model', 'Ice_ocean_boundary not correctly initialized.', FATAL )
 
+      pme = 0.0        ! MS mod
+      river = 0.0      ! MS mod
       hflx = 0.0
       net_hflx = 0.0   ! TK Mod
       ! mlcp = 4e6*mixed_layer_depth   TK Mod: removed extra statement.
@@ -609,7 +615,16 @@ contains
 
 
       qflux_restore_sst(:,:) = 0.0
-      if (do_restore_sst) then
+
+! LAT mod: 3/6/09 - SST restoring must be either from the climatology or 
+! historical datasets.
+      if (do_restore_sst .and. do_restore_histsst) then
+         call error_mesg('Update_ocean_model', &
+                     'do_restore_sst and do_restore_histsst cannot both be set to true.', FATAL)
+      endif
+ 
+! LAT mod: 3/6/09 - added option for restoring to historical SSTs
+      if (do_restore_sst .or. do_restore_histsst) then
      
 ! TK Mod (1/09/2004) moved this statement inside this if statement
 !    since it is only needed if sst restoring is active.
@@ -620,6 +635,9 @@ contains
 !  TK Mod: 4/24/04
         if (id_sst_obs    > 0) &
           sent = send_data(id_sst_obs, sst, Ocean_state%ocean_time, mask=Ocean_state%mask)
+!  LAT Mod: 3/6/09 - added diagnostic id for historical restoring SSTs
+        if (id_sst_histobs    > 0) &
+          sent = send_data(id_sst_histobs, sst, Ocean_state%ocean_time, mask=Ocean_state%mask)
       
           ! Find the heat flux restoring term (qflux_restore_sst) due to sst
           ! restoring. The qflux_restore_sst values are saved for use in later
@@ -630,7 +648,7 @@ contains
             qflux_restore_sst = (sst - Ocean_sfc%t_surf) &
                                  * mlcp / (sst_restore_timescale * 86400)                  
           end where
-        end if    
+      end if    
 
       if (do_qflux_adj) then
   
@@ -665,6 +683,9 @@ contains
 
        Ocean_sfc%t_surf = Ocean_sfc%t_surf + dt_ocean*net_hflx/mlcp
      
+       pme = (Ice_ocean_boundary%lprec + Ice_ocean_boundary%fprec - Ice_ocean_boundary%q_flux)*rho0r   ! MS mod
+       river = (Ice_ocean_boundary%runoff + Ice_ocean_boundary%calving)*rho0r                    ! MS mod
+
 ! </PUBLICCOMMENT>     
       end where
 
@@ -704,6 +725,11 @@ contains
       if (id_frazil > 0) &
            sent = send_data(id_frazil, Ocean_sfc%frazil/dt_ocean, Ocean_state%ocean_time, &
            mask=Ocean_state%mask)
+! MS mods
+      if (id_pme    > 0) &
+           sent = send_data(id_pme, pme, Ocean_state%ocean_time, mask=Ocean_state%mask)
+      if (id_river  > 0) &
+           sent = send_data(id_river, river, Ocean_state%ocean_time, mask=Ocean_state%mask)
 
 ! TK mods
       if (do_qflux_adj) then
@@ -711,12 +737,13 @@ contains
            sent = send_data(id_qflx_adj, qflux_adj, Ocean_state%ocean_time, mask=Ocean_state%mask)
       end if      
    
-      if (do_restore_sst) then
+! LAT mod: 3/6/09 - added option to send data for restoring historical SSTs
+      if (do_restore_sst .or. do_restore_histsst) then
         if (id_qflux_restore_sst   > 0) &
            sent = send_data(id_qflux_restore_sst, qflux_restore_sst, Ocean_state%ocean_time, mask=Ocean_state%mask)
       end if      
    
-      if (do_qflux_adj .or. do_restore_sst) then
+      if (do_qflux_adj .or. do_restore_sst .or. do_restore_histsst) then
         if (id_net_hflx   > 0) &
            sent = send_data(id_net_hflx, net_hflx, Ocean_state%ocean_time, mask=Ocean_state%mask)
       end if      
@@ -884,17 +911,33 @@ contains
          Time, 'frazil', 'W/m^2', &
          missing_value=1.e10)
 
+!   MS mods
+    id_pme = register_diag_field('ocean_model','PME', axt, Time, &
+         'prec-evap (liquid, frozen, evapor)',  'm/sec', missing_value=1.e10)
+
+    id_river = register_diag_field('ocean_model','RIVER', axt, Time, &
+         'river flux (liquid, frozen)',  'm/sec', missing_value=1.e10)
+
 !   TK mods
-    if (do_restore_sst) then
+!   LAT mod: 3/6/09 - added calls/diagnostics for restoring historical SST case
+    if (do_restore_sst .or. do_restore_histsst)  then
          id_qflux_restore_sst = register_diag_field('ocean_model', &
          'QFLX_RESTORE_SST',axt, &
          Time, 'surface heat flux for SST restoring',  'W/m^2', &
          missing_value=1.e10)
-
-         id_sst_obs = register_diag_field('ocean_model', &
-         'SST_OBS',axt, &
-         Time, 'Observed SST for restoring',  'K', &
-         missing_value=1.e10)
+         if (do_restore_histsst) then
+            call error_mesg ('ocean_model_mod', 'restoring to historical SSTs', NOTE)
+            id_sst_histobs = register_diag_field('ocean_model', &
+            'SST_HISTOBS',axt, &
+            Time, 'Observed historical SST for restoring',  'K', &
+            missing_value=1.e10)  
+         else
+            call error_mesg ('ocean_model_mod', 'restoring to climatological SSTs', NOTE)
+            id_sst_obs = register_diag_field('ocean_model', &
+            'SST_OBS',axt, &
+            Time, 'Observed SST for restoring',  'K', &
+            missing_value=1.e10)
+         endif
     end if      
 
     if (do_qflux_adj) then
@@ -904,7 +947,8 @@ contains
          missing_value=1.e10)
     end if                          
 
-    if (do_qflux_adj .or. do_restore_sst) then
+! LAT mod: 3/6/09 - added restoring historical SST case
+    if (do_qflux_adj .or. do_restore_sst .or. do_restore_histsst) then
          id_net_hflx = register_diag_field('ocean_model', &
          'NET_HFLX',axt, &
          Time, 'net heat flux into mixed layer after adjustments',  &
@@ -1050,7 +1094,12 @@ real ::  t_sw_freeze = -1.8
 !  TK Mod: change these to ocean grid:
   call data_override('OCN', 'sic_obs', icec, time)
   call data_override('OCN', 'sit_obs', iceh, time)
-  call data_override('OCN', 'sst_obs', sst, time)
+!  LAT Mod: 3/6/09 - added override for restoring historical SST case
+  if (do_restore_histsst) then
+    call data_override('OCN', 'sst_histobs', sst, time)
+  else
+    call data_override('OCN', 'sst_obs', sst, time)
+  endif
 !  call data_override('ICE', 'sic_obs', icec, time)
 !  call data_override('ICE', 'sit_obs', iceh, time)
 !  call data_override('ICE', 'sst_obs', sst, time)
