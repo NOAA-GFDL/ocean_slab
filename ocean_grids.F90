@@ -53,8 +53,8 @@ public set_ocean_grid_size
 public set_ocean_hgrid_arrays
 
 
-character(len=128), parameter :: version = '$Id: ocean_grids.F90,v 21.0 2014/12/15 21:58:28 fms Exp $'
-character(len=128), parameter :: tagname = '$Name: ulm $'
+character(len=128), parameter :: version = '$Id: ocean_grids.F90,v 1.1.6.4.2.3 2012/01/31 15:37:16 slm Exp $'
+character(len=128), parameter :: tagname = '$Name: ulm_201505 $'
 
 logical :: module_is_initialized = .FALSE.
 

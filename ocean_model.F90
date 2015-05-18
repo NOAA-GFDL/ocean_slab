@@ -211,8 +211,8 @@ interface ocean_model_data_get
 end interface
 
 !-----------------------------------------------------------------------
-character(len=128), parameter :: version = '$Id: ocean_model.F90,v 21.0 2014/12/15 21:58:30 fms Exp $'
-character(len=128), parameter :: tagname = '$Name: ulm $'
+character(len=128), parameter :: version = '$Id: ocean_model.F90,v 17.0.2.5.2.1.2.1 2014/10/03 14:25:14 sdu Exp $'
+character(len=128), parameter :: tagname = '$Name: ulm_201505 $'
 
 ! <PUBLICTYPE>
   type, public :: ocean_public_type
