@@ -325,7 +325,7 @@ character(len=128), parameter :: tagname = '$Name$'
   logical :: do_restore_sst   = .false.       ! TK mod
   logical :: do_restore_histsst = .false.     ! LAT mod: 3/6/09 historical SST
   real    :: sst_restore_timescale   =  5.0   ! TK mod; restoring time scale for SST in days
-
+  real    :: uniform_init_t_surf = -273.0
 ! <NAMELIST NAME="ocean_model_nml">
 !   <DATA NAME="mixed_layer_depth" UNITS="meters"
 !         TYPE="real" DEFAULT="50.0">
@@ -360,7 +360,7 @@ character(len=128), parameter :: tagname = '$Name$'
 
   namelist /ocean_model_nml/ mixed_layer_depth, mixed_layer_salin, layout, &
                              do_qflux_adj, do_restore_sst, do_restore_histsst,&
-                             sst_restore_timescale  ! TK Mod
+                             sst_restore_timescale, uniform_init_t_surf 
                              ! LAT Mod: 3/6/09 - added do_restore_histsst
 
 !-----------------------------------------------------------------------
@@ -509,6 +509,7 @@ contains
     else
 !     Cold start ssts are 0C poleward of 65 deg lat and 28C at equator
         Ocean_sfc%t_surf = 34*cos(pi*geo_lat/180.)**2 - 6. + Tfreeze
+        if(uniform_init_t_surf > -100.0 ) Ocean_sfc%t_surf = Tfreeze + uniform_init_t_surf  
         where (Ocean_sfc%t_surf < Tfreeze) Ocean_sfc%t_surf = Tfreeze
         Ocean_sfc%u_surf  = 0.
         Ocean_sfc%v_surf  = 0.
