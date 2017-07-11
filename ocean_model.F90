@@ -286,14 +286,17 @@ character(len=128), parameter :: tagname = '$Name$'
                                       fprec =>NULL()        ! mass flux of frozen precipitation (Kg/m2/s)
      real, dimension(:,:), pointer :: runoff =>NULL(), &    ! mass flux of liquid runoff (Kg/m2/s)
                                       calving =>NULL()      ! mass flux of frozen runoff (Kg/m2/s)
-     real, dimension(:,:), pointer :: p =>NULL()   ! pressure on the surface of the ocean (Pa) 
-                                                   ! (Not used in mixed layer model)
      real, pointer, dimension(:,:) :: runoff_hflx     =>NULL() ! heat flux of liquid runoff (kg/m2/s) 
      real, pointer, dimension(:,:) :: calving_hflx    =>NULL() ! heat flux of frozen runoff (kg/m2/s) 
+     real, dimension(:,:), pointer :: p =>NULL()   ! pressure on the surface of the ocean (Pa) 
+                                                   ! (Not used in mixed layer model)
      real, pointer, dimension(:,:) :: mi              =>NULL() ! mass of overlying sea ice 
      integer                       :: wind_stagger = -999      ! member needed by coupler for SIS2. Not used.
      integer                       :: xtype   ! REGRID, REDIST or DIRECT
      type(coupler_2d_bc_type)      :: fluxes  ! array of fields used for additional tracers
+     real, pointer, dimension(:,:) :: ustar_berg !> This is here for compatibility and is unused
+     real, pointer, dimension(:,:) :: area_berg  !> This is here for compatibility and is unused
+     real, pointer, dimension(:,:) :: mass_berg  !> This is here for compatibility and is unused
   end type ice_ocean_boundary_type
 ! </PUBLICTYPE>
 
