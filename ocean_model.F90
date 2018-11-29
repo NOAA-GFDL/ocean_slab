@@ -141,7 +141,7 @@ module ocean_model_mod
 
 ! TK added this use statement, needed in local get_sea_surface routine...
   use data_override_mod,only: data_override
-  use coupler_types_mod,only: coupler_2d_bc_type
+  use coupler_types_mod,only: coupler_2d_bc_type,coupler_1d_bc_type
 ! <CONTACT EMAIL="Tom.Knutson@noaa.gov">
 !   Tom Knutson
 ! </CONTACT>
@@ -297,6 +297,8 @@ character(len=128), parameter :: tagname = '$Name$'
      real, pointer, dimension(:,:) :: ustar_berg !> This is here for compatibility and is unused
      real, pointer, dimension(:,:) :: area_berg  !> This is here for compatibility and is unused
      real, pointer, dimension(:,:) :: mass_berg  !> This is here for compatibility and is unused
+     real, pointer, dimension(:,:) :: stress_mag !> This is here for compatibility and is unused
+
   end type ice_ocean_boundary_type
 ! </PUBLICTYPE>
 
@@ -385,7 +387,7 @@ contains
 
 
 ! <PUBLICROUTINE>
-  subroutine ocean_model_init (Ocean_sfc, Ocean_state, Time_init, Time_in)
+  subroutine ocean_model_init (Ocean_sfc, Ocean_state, Time_init, Time_in, gas_fields_ocn)
 
     type (ocean_public_type), target, &
          intent(inout) :: Ocean_sfc   ! Ocean definition variable
@@ -395,6 +397,9 @@ contains
          Time_init, &               ! Initial time (currently not used by routine)
          Time_in                    ! Current time - the time at which to initialize
                                     ! the ocean model.
+    type(coupler_1d_bc_type), &
+              optional, intent(in)    :: gas_fields_ocn !< If present, this type describes the
+ 
 ! </PUBLICROUTINE>
 
     real, allocatable, dimension(:,:) :: rmask
@@ -1061,13 +1066,7 @@ subroutine ocean_model_init_sfc(Ocean_state,Ocean)
 return
 end subroutine ocean_model_init_sfc
 
-subroutine ocean_model_flux_init(Ocean_state)
-  type(ocean_state_type), pointer :: Ocean_state  ! Internal ocean state
-
-  if (.not.associated(Ocean_state)) then
-    allocate(Ocean_state)
-    Ocean_state%is_ocean_pe = .false.
-  endif
+subroutine ocean_model_flux_init()
 return
 end subroutine ocean_model_flux_init
 
