@@ -555,7 +555,9 @@ contains
 
 ! <PUBLICROUTINE>
   subroutine update_ocean_model( Ice_ocean_boundary, Ocean_state, Ocean_sfc, &
-       time_start_update, Ocean_coupling_time_step )
+                                 time_start_update, Ocean_coupling_time_step, &
+                                 update_dyn, update_thermo, &
+                                 Ocn_fluxes_used, start_cycle, end_cycle, cycle_length)
 
     type (ice_ocean_boundary_type), intent(inout) :: &
                Ice_ocean_boundary  ! Variable with fields for communication 
@@ -567,6 +569,10 @@ contains
     type (time_type), intent(in)          ::  &
                time_start_update,             &  ! time at beginning of update step
                Ocean_coupling_time_step          ! amount of time over which to advance ocean
+    !The following unused optional args are introduced to match MOM6 interface
+    logical, optional, intent(in)    :: update_dyn,update_thermo,Ocn_fluxes_used
+    logical, optional, intent(in)    :: start_cycle,end_cycle
+    real,    optional, intent(in)    :: cycle_length
 ! </PUBLICROUTINE>
 
     integer :: is, ie, js, je
