@@ -117,7 +117,7 @@ module ocean_model_mod
   use mpp_domains_mod, only: mpp_domains_init, mpp_define_domains, domain2D, &
                              mpp_define_layout, mpp_get_compute_domain,      &
                              mpp_get_layout, FOLD_NORTH_EDGE, CYCLIC_GLOBAL_DOMAIN
-
+  use mpp_domains_mod, only: mpp_define_io_domain
   use mpp_parameter_mod, only: AGRID, BGRID_NE, CGRID_NE, BGRID_SW, CGRID_SW
 
   use fms_mod, only: close_file, check_nml_error, error_mesg, NOTE, &
@@ -452,6 +452,7 @@ contains
     call mpp_define_domains( (/1,im,1,jm/), layout, Ocean_sfc%Domain, xflags=CYCLIC_GLOBAL_DOMAIN, &
          name=domainname, yflags=FOLD_NORTH_EDGE )
 !         yflags=CYCLIC_GLOBAL_DOMAIN )
+    call mpp_define_io_domain(Ocean_sfc%Domain, (/1, 1/))
     call mpp_get_compute_domain( Ocean_sfc%Domain, is, ie, js, je )
 
     allocate ( rmask (is:ie, js:je), Ocean_state%mask (is:ie, js:je) )
