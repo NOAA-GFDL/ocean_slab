@@ -112,7 +112,7 @@ module ocean_model_mod
   use time_manager_mod, only: time_type, operator(+), operator(>), get_date, &
                               get_time, set_time
 
-  use mpp_mod,         only: mpp_pe, mpp_npes
+  use mpp_mod,         only: input_nml_file, mpp_pe, mpp_npes
 
   use mpp_domains_mod, only: mpp_domains_init, mpp_define_domains, domain2D, &
                              mpp_define_layout, mpp_get_compute_domain,      &
@@ -126,11 +126,6 @@ module ocean_model_mod
                      mpp_root_pe, open_restart_file
 
   use diag_manager_mod, only: diag_axis_init, register_diag_field, send_data
-#ifdef INTERNAL_FILE_NML
-  USE mpp_mod, ONLY: input_nml_file
-#else
-  USE fms_mod, ONLY: open_namelist_file
-#endif
 
   use ocean_grids_mod, only: ocean_grids_init, set_ocean_grid_size, set_ocean_hgrid_arrays
 
@@ -142,6 +137,9 @@ module ocean_model_mod
 ! TK added this use statement, needed in local get_sea_surface routine...
   use data_override_mod,only: data_override
   use coupler_types_mod,only: coupler_2d_bc_type,coupler_1d_bc_type
+
+  use generic_coupler_fluxes,only: generic_coupler_fluxes_init, generic_coupler_fluxes_set_nh3_alpha
+  
 ! <CONTACT EMAIL="Tom.Knutson@noaa.gov">
 !   Tom Knutson
 ! </CONTACT>
@@ -304,8 +302,6 @@ character(len=128), parameter :: tagname = '$Name$'
 
 
   real, allocatable, dimension (:,:) :: geo_lonv, geo_latv, geo_lon, geo_lat
-  real, allocatable, dimension (:,:  ) :: dum1
-  real, allocatable, dimension (:,:,:) :: dum2
   integer :: im, jm
   real, allocatable, dimension(:) :: xb1d, yb1d ! 1d global grid for diag_manager
 
@@ -331,6 +327,8 @@ character(len=128), parameter :: tagname = '$Name$'
   logical :: do_restore_histsst = .false.     ! LAT mod: 3/6/09 historical SST
   real    :: sst_restore_timescale   =  5.0   ! TK mod; restoring time scale for SST in days
   real    :: uniform_init_t_surf = -273.0
+  logical :: do_amip = .false.
+  logical :: do_nh3_atm_ocean_exchange = .false.
 ! <NAMELIST NAME="ocean_model_nml">
 !   <DATA NAME="mixed_layer_depth" UNITS="meters"
 !         TYPE="real" DEFAULT="50.0">
@@ -365,7 +363,8 @@ character(len=128), parameter :: tagname = '$Name$'
 
   namelist /ocean_model_nml/ mixed_layer_depth, mixed_layer_salin, layout, &
                              do_qflux_adj, do_restore_sst, do_restore_histsst,&
-                             sst_restore_timescale, uniform_init_t_surf 
+                             sst_restore_timescale, uniform_init_t_surf, do_amip, &
+                             do_nh3_atm_ocean_exchange
                              ! LAT Mod: 3/6/09 - added do_restore_histsst
 
 !-----------------------------------------------------------------------
@@ -407,7 +406,8 @@ contains
     integer :: i, j, is, ie, js, je, domain_flags
     integer :: rcode, ncid, varid, dims(4), start(4), nread(4)
     character(len=80) :: domainname
-
+    integer, dimension(2) :: axt
+    
     module_is_initialized = .TRUE.
     
     allocate (Ocean_state)
@@ -417,19 +417,8 @@ contains
 !
 ! read namelist
 !
-#ifdef INTERNAL_FILE_NML
     READ (input_nml_file, NML=ocean_model_nml, IOSTAT=io)
-    IF ( io > 0 ) CALL error_mesg('ocean_model_mod',&
-         & 'Error reading internal namelist ocean_model_nml.', FATAL)
-#else
-    unit = open_namelist_file()
-    ierr=1
-    do while (ierr /= 0)
-      read(unit, nml=ocean_model_nml, iostat=io, end=10)
-      ierr = check_nml_error (io, 'ocean_model_nml')
-    enddo
-10  call close_file (unit)
-#endif
+    ierr = check_nml_error (io, 'ocean_model_nml')
 !
 ! write version number and namelist
 !
@@ -485,12 +474,9 @@ contains
               Ocean_sfc%u_surf (is:ie,js:je), &
               Ocean_sfc%v_surf (is:ie,js:je), &
               Ocean_sfc%sea_lev(is:ie,js:je), &
-              Ocean_sfc%frazil (is:ie,js:je)  )    
-
-    Ocean_sfc%sea_lev = 0.
+            Ocean_sfc%frazil (is:ie,js:je))
+    Ocean_sfc%sea_lev = 0.       
     Ocean_sfc%s_surf  = mixed_layer_salin;
-
-    allocate ( dum1(is:ie,js:je), dum2(is:ie,js:je,2) )
 
 !  The call to get_sea_surface is commented out because get_sea_surface
 !  is also called in the sis ice model and it cannot put the fields on
@@ -507,9 +493,7 @@ contains
 
 !         ---- set domain for global i/o ----
         call set_domain ( Ocean_sfc%Domain )
-
-        unit = open_restart_file ('INPUT/ocean_model.res','read')
-
+       unit = open_restart_file ('INPUT/ocean_model.res','read')
         call read_data ( unit, Ocean_sfc%t_surf )
         call read_data ( unit, Ocean_sfc%u_surf )
         call read_data ( unit, Ocean_sfc%v_surf )
@@ -525,8 +509,15 @@ contains
         Ocean_sfc%frazil  = 0.
     endif
 
-    call ocean_diagnostics (Ocean_sfc, Ocean_state%ocean_time)
 
+    call ocean_diagnostics (Ocean_sfc, Ocean_state%ocean_time, axt)
+
+    if (do_nh3_atm_ocean_exchange) then
+       !I think Ocean_sfc%axes is not initialized. Was it meant to set Ocean_sfc%axes=axt inside ocean_diagnostics?
+       call generic_coupler_fluxes_init(Ocean_state%ocean_time, Ocean_sfc%axes(1:2),axt(1:2),is,ie,js,je,&
+                                        Ocean_sfc%fields, gas_fields_ocn)         
+    endif
+     
   end subroutine ocean_model_init
 ! </SUBROUTINE>
 
@@ -618,6 +609,11 @@ contains
       river = 0.0      ! MS mod
       hflx = 0.0
       net_hflx = 0.0   ! TK Mod
+
+      call mpp_get_compute_domain( Ocean_sfc%Domain, is, ie, js, je )
+      if (do_amip) then
+         call get_sea_surface(Ocean_state%ocean_time, sst)                 
+      else
       ! mlcp = 4e6*mixed_layer_depth   TK Mod: removed extra statement.
       ! TK Mods to implement qflux adjusted or restoring mixed layer models
       ! Original Galway Code (next 5 lines) for reference with SW flux partition from Nalanda
@@ -646,7 +642,7 @@ contains
 !    since it is only needed if sst restoring is active.
 !    (for spec_ice = true, the sst's are read in in ice_model.f90)  
 
-        call get_sea_surface(Ocean_state%ocean_time, sst, dum2, dum1)
+        call get_sea_surface(Ocean_state%ocean_time, sst)
 
 !  TK Mod: 4/24/04
         if (id_sst_obs    > 0) &
@@ -664,7 +660,7 @@ contains
             qflux_restore_sst = (sst - Ocean_sfc%t_surf) &
                                  * mlcp / (sst_restore_timescale * 86400)                  
           end where
-      end if    
+      end if
 
       if (do_qflux_adj) then
   
@@ -676,14 +672,11 @@ contains
   !   is handled in an off-line calculation to derive the final qflux
   !   adjustment.  These include ice restoring and ice lid contributions.
 
-  !   Obtain indices for local array:
-        call mpp_get_compute_domain( Ocean_sfc%Domain, is, ie, js, je )
-
         call get_heat_flux_adj (Ocean_state%ocean_time, qflux_adj)       
 
       else
         qflux_adj = 0.0
-      end if    
+      end if
     
       where (Ocean_state%mask)
 
@@ -714,7 +707,12 @@ contains
           Ocean_sfc%frazil = 0.0
       end where
 
+      end if ! .not. do_amip
 !-----------------------------------------------------------------------
+      if (do_nh3_atm_ocean_exchange) then
+         call generic_coupler_fluxes_set_nh3_alpha(ocean_sfc%fields, is, ie, js, je, sst, Ocean_state%mask, &
+                                                   Ocean_state%ocean_time) 
+      end if
 
       sst = 0.0; where (Ocean_state%mask) sst = Ocean_sfc%t_surf-Tfreeze
 
@@ -762,7 +760,7 @@ contains
       if (do_qflux_adj .or. do_restore_sst .or. do_restore_histsst) then
         if (id_net_hflx   > 0) &
            sent = send_data(id_net_hflx, net_hflx, Ocean_state%ocean_time, mask=Ocean_state%mask)
-      end if      
+      end if
 
   end subroutine update_ocean_model
 ! </SUBROUTINE>
@@ -862,12 +860,12 @@ contains
 ! </SUBROUTINE>
 
   
-  subroutine ocean_diagnostics (Ocean_sfc, Time)
+  subroutine ocean_diagnostics (Ocean_sfc, Time, axt)
     type (ocean_public_type), intent(in) :: Ocean_sfc
     type (time_type), intent(in) :: Time
+    integer, dimension(2), intent(inout) :: axt    
 
 ! TK mods on 8/30/04:  needed to produce modulo netcdf output for ocean model.
-    integer, dimension(2) :: axt    
     integer id_xb, id_xt, id_yb, id_yt
 
 !     id_xt = diag_axis_init('xto', (xb1d(1:im)+xb1d(2:im+1))/2, 'degrees_E', 'x', &
@@ -971,6 +969,7 @@ contains
          'W/m^2', missing_value=1.e10)
     end if                          
 
+    
   end subroutine ocean_diagnostics
 
 ! <SUBROUTINE NAME="read_ice_ocean_boundary">
@@ -1088,8 +1087,8 @@ end subroutine ocean_model_flux_init
 subroutine get_sea_surface(time, ts, cn, iceh)
 type (time_type),                         intent(in)  :: time
 real, dimension(:, :),                    intent(out) :: ts
-real, dimension(size(ts,1),size(ts,2),2), intent(out) :: cn
-real, dimension(size(ts,1),size(ts,2)),   intent(out) :: iceh
+real, dimension(size(ts,1),size(ts,2),2), intent(out), optional :: cn
+real, dimension(size(ts,1),size(ts,2)),   intent(out), optional :: iceh
 
 real, dimension(size(ts,1),size(ts,2))                :: sst, icec
 
@@ -1100,10 +1099,11 @@ real ::  t_sw_freeze = -1.8
 !!              It will not be available here...
 !
 
-  icec = 0.0; iceh = 0.0; sst = t_sw_freeze;
+icec = 0.0; sst = t_sw_freeze
+if (present(iceh)) iceh = 0.0
 !  TK Mod: change these to ocean grid:
   call data_override('OCN', 'sic_obs', icec, time)
-  call data_override('OCN', 'sit_obs', iceh, time)
+if (present(iceh)) call data_override('OCN', 'sit_obs', iceh, time)
 !  LAT Mod: 3/6/09 - added override for restoring historical SST case
   if (do_restore_histsst) then
     call data_override('OCN', 'sst_histobs', sst, time)
@@ -1114,6 +1114,9 @@ real ::  t_sw_freeze = -1.8
 !  call data_override('ICE', 'sit_obs', iceh, time)
 !  call data_override('ICE', 'sst_obs', sst, time)
 
+  !nh4_surf mol/m3
+
+  if (present(iceh)) then
     where (icec >= 0.2)
       iceh = max(iceh, 1.0)
 ! TK Removed following statement.  It was not in earlier 
@@ -1124,14 +1127,23 @@ real ::  t_sw_freeze = -1.8
       icec = 0.0
       iceh = 0.0
     end where
+  else
+     where (icec >= 0.2)
+        sst = t_sw_freeze
+     else where
+        icec = 0.0
+     end where
+  end if
   
 ! TK Mod: included following statement here so it is done
 !   even for non mcm_ice...
   
   where (icec==0.0 .and. sst<=t_sw_freeze) sst = t_sw_freeze+1e-10
 
+  if (present(cn)) then
   cn(:,:,2) = icec
   cn(:,:,1) = 1-cn(:,:,2)
+  end if
   ts = sst+Tfreeze
 
   return
