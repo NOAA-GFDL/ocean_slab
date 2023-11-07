@@ -138,7 +138,7 @@ module ocean_model_mod
   use data_override_mod,only: data_override
   use coupler_types_mod,only: coupler_2d_bc_type,coupler_1d_bc_type
 
-  use generic_coupler_fluxes,only: generic_coupler_fluxes_init, generic_coupler_fluxes_set_nh3_alpha
+  use generic_coupler_fluxes,only: generic_coupler_fluxes_init, generic_coupler_fluxes_set_iob
   
 ! <CONTACT EMAIL="Tom.Knutson@noaa.gov">
 !   Tom Knutson
@@ -329,6 +329,7 @@ character(len=128), parameter :: tagname = '$Name$'
   real    :: uniform_init_t_surf = -273.0
   logical :: do_amip = .false.
   logical :: do_nh3_atm_ocean_exchange = .false.
+  logical :: do_dms_atm_ocean_exchange = .false.
 ! <NAMELIST NAME="ocean_model_nml">
 !   <DATA NAME="mixed_layer_depth" UNITS="meters"
 !         TYPE="real" DEFAULT="50.0">
@@ -364,7 +365,7 @@ character(len=128), parameter :: tagname = '$Name$'
   namelist /ocean_model_nml/ mixed_layer_depth, mixed_layer_salin, layout, &
                              do_qflux_adj, do_restore_sst, do_restore_histsst,&
                              sst_restore_timescale, uniform_init_t_surf, do_amip, &
-                             do_nh3_atm_ocean_exchange
+                             do_nh3_atm_ocean_exchange,do_dms_atm_ocean_exchange
                              ! LAT Mod: 3/6/09 - added do_restore_histsst
 
 !-----------------------------------------------------------------------
@@ -512,9 +513,10 @@ contains
 
     call ocean_diagnostics (Ocean_sfc, Ocean_state%ocean_time, axt)
 
-    if (do_nh3_atm_ocean_exchange) then
+    if (do_nh3_atm_ocean_exchange .or. do_dms_atm_ocean_exchange) then
        !I think Ocean_sfc%axes is not initialized. Was it meant to set Ocean_sfc%axes=axt inside ocean_diagnostics?
        call generic_coupler_fluxes_init(Ocean_state%ocean_time, Ocean_sfc%axes(1:2),axt(1:2),is,ie,js,je,&
+                                        do_nh3_atm_ocean_exchange,do_dms_atm_ocean_exchange,&
                                         Ocean_sfc%fields, gas_fields_ocn)         
     endif
      
@@ -572,6 +574,9 @@ contains
     real, dimension(size(Ocean_state%mask,1),size(Ocean_state%mask,2)) :: qflux_restore_sst, & ! TK mod  
                                                               qflux_adj, net_hflx  ! TK Mod
     real, dimension(size(Ocean_state%mask,1),size(Ocean_state%mask,2)) :: pme, river           ! MS mod
+    real, dimension(size(Ocean_state%mask,1),size(Ocean_state%mask,2)) :: ph_surf,salt_surf !for generic_fluxes
+    real, dimension(size(Ocean_state%mask,1),size(Ocean_state%mask,2)) :: nh4_surf,dms_surf !for generic_fluxes
+
     real    :: dt_ocean
     integer :: dy, sc
     
@@ -709,9 +714,18 @@ contains
 
       end if ! .not. do_amip
 !-----------------------------------------------------------------------
-      if (do_nh3_atm_ocean_exchange) then
-         call generic_coupler_fluxes_set_nh3_alpha(ocean_sfc%fields, is, ie, js, je, sst, Ocean_state%mask, &
-                                                   Ocean_state%ocean_time) 
+      if (do_nh3_atm_ocean_exchange .or. do_dms_atm_ocean_exchange) then
+         nh4_surf(:,:) = 0; ph_surf(:,:)=8.0;salt_surf(:,:)=33.0         
+         call data_override('OCN', 'nh4_surf', nh4_surf, Ocean_state%ocean_time)
+         call data_override('OCN', 'ph_surf',  ph_surf, Ocean_state%ocean_time)
+         call data_override('OCN', 'salt_surf',  salt_surf, Ocean_state%ocean_time)
+         dms_surf(:,:) = 0
+         call data_override('OCN', 'dms_surf', dms_surf, Ocean_state%ocean_time)
+
+         call generic_coupler_fluxes_set_iob(Ocean_state%ocean_time, is, ie, js, je, sst, Ocean_state%mask, &
+                                             do_nh3_atm_ocean_exchange,do_dms_atm_ocean_exchange,&
+                                             dms_surf,nh4_surf,ph_surf,salt_surf,& 
+                                             ocean_sfc%fields)
       end if
 
       sst = 0.0; where (Ocean_state%mask) sst = Ocean_sfc%t_surf-Tfreeze
