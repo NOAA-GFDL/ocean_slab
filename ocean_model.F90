@@ -137,6 +137,7 @@ module ocean_model_mod
 ! TK added this use statement, needed in local get_sea_surface routine...
   use data_override_mod,only: data_override
   use coupler_types_mod,only: coupler_2d_bc_type,coupler_1d_bc_type
+  use coupler_types_mod,only: coupler_type_spawn,coupler_type_set_diags
 
   use generic_coupler_fluxes,only: generic_coupler_fluxes_init, generic_coupler_fluxes_set_iob
   
@@ -265,6 +266,7 @@ character(len=128), parameter :: tagname = '$Name$'
      logical, pointer, dimension(:,:) :: mask =>NULL() ! mask is true for ocean points, false for land points
   end type ocean_state_type
 
+  
 
 !Balaji
 
@@ -397,9 +399,11 @@ contains
          Time_init, &               ! Initial time (currently not used by routine)
          Time_in                    ! Current time - the time at which to initialize
                                     ! the ocean model.
-    type(coupler_1d_bc_type), &
-              optional, intent(in)    :: gas_fields_ocn !< If present, this type describes the
- 
+    type(coupler_1d_bc_type),  optional, intent(in) :: gas_fields_ocn !< If present, this type describes the
+                                                       !! ocean and surface-ice fields that will participate
+                                                       !! in the calculation of additional gas or other
+                                                       !! tracer fluxes, and can be used to spawn related
+                                                       !! internal variables in the ice model.
 ! </PUBLICROUTINE>
 
     real, allocatable, dimension(:,:) :: rmask
@@ -513,11 +517,14 @@ contains
 
     call ocean_diagnostics (Ocean_sfc, Ocean_state%ocean_time, axt)
 
+    if (present(gas_fields_ocn)) then
+       call coupler_type_spawn(gas_fields_ocn, ocean_sfc%fields, (/is,is,ie,ie/), &
+            (/js,js,je,je/), suffix = '_ocn', as_needed=.true.)
+       call coupler_type_set_diags(ocean_sfc%fields, "ocean_sfc", Ocean_sfc%axes(1:2), Ocean_state%ocean_time)
+    end if
     if (do_nh3_atm_ocean_exchange .or. do_dms_atm_ocean_exchange) then
-       !I think Ocean_sfc%axes is not initialized. Was it meant to set Ocean_sfc%axes=axt inside ocean_diagnostics?
-       call generic_coupler_fluxes_init(Ocean_state%ocean_time, Ocean_sfc%axes(1:2),axt(1:2),is,ie,js,je,&
-                                        do_nh3_atm_ocean_exchange,do_dms_atm_ocean_exchange,&
-                                        Ocean_sfc%fields, gas_fields_ocn)         
+       call generic_coupler_fluxes_init(Ocean_state%ocean_time,axt(1:2),is,ie,js,je,&
+                                        do_nh3_atm_ocean_exchange,do_dms_atm_ocean_exchange)         
     endif
      
   end subroutine ocean_model_init
@@ -725,7 +732,7 @@ contains
          call generic_coupler_fluxes_set_iob(Ocean_state%ocean_time, is, ie, js, je, sst, Ocean_state%mask, &
                                              do_nh3_atm_ocean_exchange,do_dms_atm_ocean_exchange,&
                                              dms_surf,nh4_surf,ph_surf,salt_surf,& 
-                                             ocean_sfc%fields)
+                                             ocean_sfc%fields,Ice_ocean_boundary%fluxes)
       end if
 
       sst = 0.0; where (Ocean_state%mask) sst = Ocean_sfc%t_surf-Tfreeze
