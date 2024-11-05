@@ -831,26 +831,16 @@ contains
     
     ! write the data to the restart file
     restart_file = "RESTART/ocean_model.res.nc"
-    !call mpp_define_io_domain(Ocean_sfc%Domain, (/1,1/)) 
     file_open_success=fms2_open_file(fileobj, trim(restart_file),"write", &
                                      Ocean_sfc%Domain, is_restart=.true.)
     if (file_open_success) then
-      ! define the global axes and register them to the file object
-      num_restart_dims = get_num_dimensions(fileobj)
-      allocate(dim_names(num_restart_dims))
-      dim_names(:)=""
-      call get_dimension_names(fileobj, dim_names)
-      allocate(dim_lengths(num_restart_dims))
-      do i=1,num_restart_dims
-        call get_dimension_size(fileobj, trim(dim_names(i)), dim_lengths(i))
-      enddo
-
-      call sis_register_axes(fileobj, dim_names, dim_lengths)
+       call register_axis(fileobj,'x','x')
+       call register_axis(fileobj,'y','y')
       ! register the restart variables
-       call register_restart_field(fileobj, "t_surf", Ocean_sfc%t_surf)
-       call register_restart_field(fileobj, "t_surf", Ocean_sfc%u_surf)
-       call register_restart_field(fileobj, "t_surf", Ocean_sfc%v_surf)
-       call register_restart_field(fileobj, "t_surf", Ocean_sfc%frazil)
+       call register_restart_field(fileobj, "t_surf", Ocean_sfc%t_surf, (/"x ","y "/))
+       call register_restart_field(fileobj, "u_surf", Ocean_sfc%u_surf, (/"x ","y "/))
+       call register_restart_field(fileobj, "v_surf", Ocean_sfc%v_surf, (/"x ","y "/))
+       call register_restart_field(fileobj, "frazil", Ocean_sfc%frazil, (/"x ","y "/))
        call write_restart(fileobj)
     else
        call error_mesg( 'ocean_model_end', 'Cannot open restarts for write.', FATAL )
@@ -859,25 +849,6 @@ contains
     module_is_initialized = .FALSE.
     
   end subroutine ocean_model_end
-!> register axes to an open netCDF file object
-subroutine sis_register_axes(fileobj, axes_names, axes_lengths)
-  type(FmsNetcdfDomainFile_t), intent(inout) :: fileobj !< netCDF file object returned by call to fms2_open_file
-  character(len=*), dimension(:), intent(in) :: axes_names !< names of the axes
-  integer, dimension(:), intent(in) :: axes_lengths !< lengths of the axes
-  ! local
-  integer :: i
-  if (.not.(check_if_open(fileobj))) &
-    call error_mesg('sis_register_axes','netCDF file object is not open. Call fms2_open_file(fileobj,...)', FATAL)
-  do i=1,size(axes_names,1)
-    select case (trim(axes_names(i)))
-      case ('xaxis_1'); call register_axis(fileobj,'xaxis_1','x', domain_position=CENTER)
-      case ('xaxis_2'); call register_axis(fileobj,'xaxis_2','x', domain_position=CENTER)
-      case ('yaxis_1'); call register_axis(fileobj,'yaxis_1','y', domain_position=CENTER)
-      case ('yaxis_2'); call register_axis(fileobj,'yaxis_2','y', domain_position=CENTER)
-      case default ; call register_axis(fileobj, trim(axes_names(i)), axes_lengths(i))
-    end select
-  enddo
-end subroutine sis_register_axes
 ! </SUBROUTINE>
 
 !#######################################################################
