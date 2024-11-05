@@ -33,17 +33,23 @@ module ocean_grids_mod
 !   </DATA> 
 ! </NAMELIST>
 !
-use fms_mod,           only: write_version_number
-use fms_mod,           only: read_data, write_data
-use fms_mod,           only: open_namelist_file, close_file, check_nml_error
-use fms_mod,           only: field_exist, field_size, get_global_att_value
-use mpp_domains_mod,   only: mpp_update_domains, mpp_global_field, domain2d
-use mpp_domains_mod,   only: mpp_global_sum, BITWISE_EXACT_SUM
-use mpp_mod,           only: stdout, stdlog, mpp_error, mpp_chksum, mpp_sum, FATAL, NOTE
-use mpp_mod,           only: mpp_pe, mpp_root_pe
-use mosaic_mod,        only: get_mosaic_ntiles, get_mosaic_ncontacts, get_mosaic_contact
+use fms_mod,           only: input_nml_file, mpp_pe, mpp_root_pe, mpp_npes, &
+                            write_version_number, stdlog, stdout, check_nml_error, &
+                            error_mesg, NOTE, WARNING, FATAL
+use mpp_domains_mod, only: mpp_create_super_grid_domain
+use mpp_domains_mod, only: mpp_define_domains
+use mpp_domains_mod, only: mpp_update_domains, domain2D, mpp_global_field
+use mpp_domains_mod, only: mpp_get_compute_domain, mpp_get_data_domain
+use mpp_domains_mod, only: mpp_define_io_domain, mpp_copy_domain
+
 use diag_output_mod,   only: get_diag_global_att, set_diag_global_att
 
+use fms2_io_mod,       only: read_data, variable_exists, close_file, FmsNetcdfFile_t, open_file, FmsNetcdfDomainFile_t
+use fms2_io_mod,       only: get_variable_size
+  use fms2_io_mod,     only: get_variable_dimension_names, register_axis, register_field
+use mosaic2_mod,       only: get_mosaic_ntiles, get_mosaic_ncontacts
+use mosaic2_mod,       only: calc_mosaic_grid_area, get_mosaic_contact
+use mpp_mod,           only: mpp_get_current_pelist, mpp_error
 implicit none
 
 private
@@ -95,7 +101,7 @@ contains
 subroutine ocean_grids_init(debug)
 
   logical, intent(in), optional :: debug
-  integer                       :: ioun, io_status, ierr
+  integer                       :: io, ierr
   integer                       :: unit ! needed for writes to stdlog or stdout on DOE systems
   if ( module_is_initialized ) then
     call mpp_error(FATAL, '==>Error from ocean_grids_mod (ocean_grids_init): module has been initialized')
@@ -108,17 +114,8 @@ subroutine ocean_grids_init(debug)
   if (PRESENT(debug)) debug_this_module = debug
 
   ! provide for namelist over-ride of defaults 
-  ioun = open_namelist_file()
-  read (ioun,ocean_grids_nml,IOSTAT=io_status)
-  if ( mpp_pe().EQ.mpp_root_pe() ) then 
-     write (stdout(),'(/)')
-     write (stdout(),ocean_grids_nml)
-  end if
-  unit = stdlog()
-  write (unit,ocean_grids_nml)
-  ierr = check_nml_error(io_status, 'ocean_grids_nml')
-  call close_file(ioun)
-
+  read (input_nml_file, nml=ocean_grids_nml, iostat=io)
+  ierr = check_nml_error(io, 'ocean_grids_nml')
 
 end subroutine ocean_grids_init
 ! </SUBROUTINE> NAME="ocean_grids_init"
@@ -146,59 +143,64 @@ subroutine set_ocean_grid_size(ni,nj,grid_file, grid_name)
   integer, dimension(2)                     :: istart1, iend1, jstart1, jend1
   integer, dimension(2)                     :: istart2, iend2, jstart2, jend2
   character(len=256)                        :: grd_file, ocean_mosaic, attvalue
+  type(FmsNetcdfFile_t), target       :: grid_fileobj !< Fms2_io fileobj
+  type(FmsNetcdfFile_t), pointer      :: ocean_mosaic_fileobj !< Fms2_io fileobj
+  type(FmsNetcdfFile_t), pointer      :: ocean_hgrid_fileobj=>null() !< Fms2_io fileobj
+  integer, dimension(:), allocatable  :: pes !> Current pelist
+  integer                             :: dims(4), im, jm
+  logical                             ::  x_cyclic           ! x boundary condition
+  logical                             ::  tripolar_grid      ! y boundary condition
+  logical                             :: coupler_mosaic
+  integer                             :: is, ie, js, je 
 
   
   grid_ni=0 ; grid_nj=0 
   mosaic = .false.
   grd_file = "INPUT/grid_spec.nc"
   if(present(grid_file)) grd_file = grid_file
-
+  
+  coupler_mosaic = .false.
+  allocate(pes(mpp_npes()))
+  call mpp_get_current_pelist(pes)
   !
   !  Determine if the grid is mosaic file
   !
-  if(field_exist(grd_file, 'ocn_mosaic_file') .or. field_exist(grd_file, 'gridfiles') ) then ! read from mosaic file
+  if(open_file(grid_fileobj, grd_file, 'read' ) .and. (variable_exists(grid_fileobj, "ocn_mosaic_file") .or. variable_exists(grid_fileobj, "gridfiles"))) then
      if ( mpp_pe().EQ.mpp_root_pe() ) write(stdout(),*) '==>Note from ocean_grids_mod(set_ocean_grid_size): read grid from mosaic version grid'
      grid_version = VERSION_2
      mosaic = .true.
-     if( field_exist(grd_file, 'ocn_mosaic_file') ) then ! coupler mosaic
-        call read_data(grd_file, "ocn_mosaic_file", ocean_mosaic)
+     if(  variable_exists(grid_fileobj, "ocn_mosaic_file")) then ! coupler mosaic
+        coupler_mosaic = .true.
+        call read_data(grid_fileobj, "ocn_mosaic_file", ocean_mosaic)
         ocean_mosaic = "INPUT/"//trim(ocean_mosaic)
+        allocate(ocean_mosaic_fileobj)
+        if ( .not. open_file(ocean_mosaic_fileobj, ocean_mosaic, "read", pelist=pes)) then
+           call mpp_error(FATAL, 'set_ice_grid: error opening '//trim(ocean_mosaic))
+        endif        
      else
         ocean_mosaic = trim(grd_file)
+        ocean_mosaic_fileobj => grid_fileobj
      end if
-     ntiles = get_mosaic_ntiles(ocean_mosaic)
+     ntiles = get_mosaic_ntiles(ocean_mosaic_fileobj)
      if(ntiles .NE. 1) call mpp_error(FATAL, '==>Error from ocean_grids_mod(set_ocean_grid_size): '//&
                    'ntiles should be 1 for ocean mosaic, contact developer')
 ! Notify diag_manager of mosaic grid
+
      call set_diag_global_att ('ocean','mosaic','1')
-     call read_data(ocean_mosaic, "gridfiles", ocean_hgrid)
+     call read_data(ocean_mosaic_fileobj, "gridfiles", ocean_hgrid)
      ocean_hgrid = 'INPUT/'//trim(ocean_hgrid)
-     call field_size(ocean_hgrid, 'x', siz)
-     grid_ni = nx(1)
-     grid_nj = ny(1)
-     if(mod(siz(1),2) .NE. 1) call mpp_error(FATAL, '==>Error from ocean_grids_mod(set_ocean_grid_size): '//&
-          'x-size of x in file '//trim(ocean_hgrid)//' should be 2*ni+1')
-     if(mod(siz(2),2) .NE. 1) call mpp_error(FATAL, '==>Error from ocean_grids_mod(set_ocean_grid_size): '//&
-          'y-size of x in file '//trim(ocean_hgrid)//' should be 2*nj+1')
+     allocate(ocean_hgrid_fileobj)	
+     if ( .not. open_file(ocean_hgrid_fileobj, ocean_hgrid, "read", pelist=pes)) then	
+        call mpp_error(FATAL, 'set_ocn_grid: error opening '//trim(ocean_hgrid))
+     endif
+
+     call get_variable_size(ocean_hgrid_fileobj, 'x', siz(1:2))
+
      grid_ni = siz(1)/2 
      grid_nj = siz(2)/2 
-  else  if(field_exist(grd_file, 'x_C')) then
-     ocean_hgrid = grd_file
-     if ( mpp_pe().EQ.mpp_root_pe()) write(stdout(),*) '==>Note from ocean_grids_mod(set_ocean_grid_size): read grid from new version grid'
-     grid_version = VERSION_1
-     call field_size( ocean_hgrid, 'x_C', siz)
-     grid_ni = siz(1)
-     grid_nj = siz(2) 
-  else if(field_exist(grd_file, 'geolon_c')) then
-     ocean_hgrid = grd_file
-     if ( mpp_pe().EQ.mpp_root_pe() ) write(stdout(),*) '==>Note from ocean_grids_mod(set_ocean_grid_size): read grid from old version grid'
-     grid_version = VERSION_0 
-     call field_size( ocean_hgrid, 'geolon_c', siz)  
-     grid_ni = siz(1)
-     grid_nj = siz(2)
   else
      call mpp_error(FATAL, '==>Error from ocean_grids_mod(set_ocean_grid_size): '//&
-                     'x_C, geolon_c, ocn_mosaic_file, gridfiles does not exist in file ' //trim(grd_file))
+                     'ocn_mosaic_file or gridfiles does not exist in file ' //trim(grd_file))
   endif
 
   if (grid_ni == 0 .or. grid_nj == 0 ) then
@@ -210,47 +212,67 @@ subroutine set_ocean_grid_size(ni,nj,grid_file, grid_name)
 
 
   if(grid_version == VERSION_2) then
-     !z1l: f_plane, beta_plane area not supported in mosaic grid. Need to think about to implement this. 
-     if(field_exist(ocean_mosaic, "contacts") ) then
-        ncontacts = get_mosaic_ncontacts(ocean_mosaic)
-        if(ncontacts < 1) call mpp_error(FATAL,'==>Error from ocean_grids_mod(set_ocean_grid_size): '//&
-                       'number of contacts should be larger than 0 when field contacts exist in file '//trim(ocean_mosaic) )
-        if(ncontacts > 2) call mpp_error(FATAL,'==>Error from ocean_grids_mod(set_ocean_grid_size): '//&
-                       'number of contacts should be no larger than 2')
-        call get_mosaic_contact( ocean_mosaic, tile1(1:ncontacts), tile2(1:ncontacts),           &
-             istart1(1:ncontacts), iend1(1:ncontacts), jstart1(1:ncontacts), jend1(1:ncontacts), &
-             istart2(1:ncontacts), iend2(1:ncontacts), jstart2(1:ncontacts), jend2(1:ncontacts)  )
-        do m = 1, ncontacts
-           if(istart1(m) == iend1(m) ) then  ! x-direction contact, only cyclic condition
-              if(istart2(m) .NE. iend2(m) ) call mpp_error(FATAL,  &
-                   "==>Error from ocean_grids_mod(set_ocean_grid_size): only cyclic condition is allowed for x-boundary")
-           else if( jstart1(m) == jend1(m) ) then  ! y-direction contact, cyclic or folded-north
-              if(jstart2(m) .NE. jend2(m) ) call mpp_error(FATAL,  &
-                   "==>Error from ocean_grids_mod(set_ocean_grid_size): "//&
-                   "only cyclic/folded-north condition is allowed for y-boundary")
-              if( jstart1(m) == jstart2(m) ) then ! folded north
-             tripolar = .true.
-         endif
-           else 
-              call mpp_error(FATAL,  &
-                   "==>Error from ocean_grids_mod(set_ocean_grid_size): invalid boundary contact")
-         end if
-  end do
-     end if
-  else
-     if( get_global_att_value(ocean_hgrid, "y_boundary_type", attvalue) ) then
-        if(attvalue == 'fold_north_edge') then
-           tripolar = .true.
-        end if
-     end if
+       if(variable_exists(ocean_mosaic_fileobj, "contacts") ) then
+          ncontacts = get_mosaic_ncontacts(ocean_mosaic_fileobj)
+          if(ncontacts < 1) call mpp_error(FATAL,'==>Error from ice_grid_mod(set_ice_grid): '//&
+               'number of contacts should be larger than 0 when field contacts exist in file '//trim(ocean_mosaic) )
+          if(ncontacts > 2) call mpp_error(FATAL,'==>Error from ice_grid_mod(set_ice_grid): '//&
+               'number of contacts should be no larger than 2')
+          call get_mosaic_contact( ocean_mosaic_fileobj, tile1(1:ncontacts), tile2(1:ncontacts),           &
+               istart1(1:ncontacts), iend1(1:ncontacts), jstart1(1:ncontacts), jend1(1:ncontacts), &
+               istart2(1:ncontacts), iend2(1:ncontacts), jstart2(1:ncontacts), jend2(1:ncontacts)  )
+          do m = 1, ncontacts
+             if(istart1(m) == iend1(m) ) then  ! x-direction contact, only cyclic condition
+                if(istart2(m) .NE. iend2(m) ) call mpp_error(FATAL,  &
+                     "==>Error from ice_grid_mod(set_ice_grid): only cyclic condition is allowed for x-boundary")
+                x_cyclic = .true.
+             else if( jstart1(m) == jend1(m) ) then  ! y-direction contact, cyclic or folded-north
+                if( jstart1(m) == jstart2(m) ) then ! folded north
+                   tripolar_grid=.true.
+                else 
+                   call mpp_error(FATAL, "==>Error from ice_grid_mod(set_ice_grid): "//&
+                     "only folded-north condition is allowed for y-boundary")
+                end if
+             else 
+                call mpp_error(FATAL,  &
+                     "==>Error from ice_grid_mod(set_ice_grid): invalid boundary contact")
+             end if
+          end do
+       end if
+       !--- get grid size
+       call get_variable_size(ocean_hgrid_fileobj, 'x', dims(1:2))
+       if(mod(dims(1),2) .NE. 1) call mpp_error(FATAL, '==>Error from ice_grid_mod(set_ice_grid): '//&
+            'x-size of x in file '//trim(ocean_hgrid)//' should be 2*ni+1')
+       if(mod(dims(2),2) .NE. 1) call mpp_error(FATAL, '==>Error from ice_grid_mod(set_ice_grid): '//&
+            'y-size of x in file '//trim(ocean_hgrid)//' should be 2*nj+1')
+       im = dims(1)/2 
+       jm = dims(2)/2 
   end if
 
-
-  if(tripolar) then
-     call mpp_error(NOTE,'==>Note from ocean_grids_mod(set_ocean_grid_size): y_boundary_type is fold_north_edge')
-  endif
-
-
+    !< Close the files
+    if(grid_version == VERSION_2) then
+       if(coupler_mosaic) then
+          call close_file(ocean_mosaic_fileobj)
+          deallocate(ocean_mosaic_fileobj)
+       else !< Here ocean_mosaic is the same as the grid_file
+          nullify(ocean_mosaic_fileobj)
+       endif
+       call close_file(ocean_hgrid_fileobj)
+       deallocate(ocean_hgrid_fileobj)
+    else !< Here ocean_hgrid is the same as the grid_file
+       nullify(ocean_hgrid_fileobj)
+    endif
+    call close_file(grid_fileobj)
+    if(x_cyclic) then
+       call mpp_error(NOTE, "==>Note from ice_grid_mod: x_boundary_type is cyclic")
+    else
+       call mpp_error(NOTE, "==>Note from ice_grid_mod: x_boundary_type is solid_walls")
+    end if
+   if(tripolar_grid) then
+       call mpp_error(NOTE, "==>Note from ice_grid_mod: y_boundary_type is fold_north_edge")
+    else
+       call mpp_error(NOTE, "==>Note from ice_grid_mod: y_boundary_type is solid_walls")
+    end if
 
   if (PRESENT(grid_name)) then
      name = grid_name
@@ -283,6 +305,7 @@ subroutine set_ocean_hgrid_arrays(geolon,geolat,wet,domain)
   real, dimension(:,:), allocatable          :: tmp_local
   real, dimension(:,:), allocatable          :: tmp1_local
   real, dimension(:,:), allocatable          :: tmp2_local
+  real, dimension(:,:), allocatable          :: depth
   real, dimension(:,:), allocatable          :: tmpx
   real, dimension(:,:), allocatable          :: tmpy
   
@@ -290,6 +313,12 @@ subroutine set_ocean_hgrid_arrays(geolon,geolat,wet,domain)
   integer :: ioff, joff, iend, jend
   character(len=128) :: grd_file ! contains wet field
   character(len=128) :: topog_file
+  type(FmsNetcdfDomainFile_t)         :: ocean_hgrid_fileobj_domain
+  type(FmsNetcdfDomainFile_t)         :: ocean_topog_fileobj
+  type(domain2D)    :: domain2
+  integer :: isc, iec, jsc, jec
+  integer :: is, ie, js, je
+  character(len=20)                   :: dim_names(2) !> Array of dimension names
   
   ! set the grid points coordinates (degrees) and grid spacing (degrees)
 
@@ -311,71 +340,58 @@ subroutine set_ocean_hgrid_arrays(geolon,geolat,wet,domain)
   allocate (grid_wet(size(wet,1),size(wet,2)))
 
   !--- initialize grid data
+  call mpp_get_compute_domain( domain, isc, iec, jsc, jec )
   
   x_c=0.0;    y_c=0.0;     grid_x_c=0.0; grid_y_c=0.0 ; grid_wet=0.0
+       call mpp_copy_domain(domain, domain2)
+       call mpp_create_super_grid_domain(domain2)
+       call mpp_get_compute_domain(domain2, is, ie, js, je)
+       call mpp_define_io_domain(domain2, (/1,1/))
+       if(is .NE. 2*isc-1 .OR. ie .NE. 2*iec+1 .OR. js .NE. 2*jsc-1 .OR. je .NE. 2*jec+1) then
+          call mpp_error(FATAL, 'ice_grid_mod: supergrid domain is not set properly')
+       endif
+       allocate(tmpx(is:ie, js:je), tmpy(is:ie, js:je) )
+       !< Open the ocean_hgrid file with the supegrid
+       if ( .not. open_file(ocean_hgrid_fileobj_domain, ocean_hgrid, "read", Domain2)) then
+          call mpp_error(FATAL, 'set_ice_grid: error opening '//trim(ocean_hgrid))
+       endif
+       call get_variable_dimension_names(ocean_hgrid_fileobj_domain, "x", dim_names)
+       call register_axis(ocean_hgrid_fileobj_domain, dim_names(1), "x")
+       call register_axis(ocean_hgrid_fileobj_domain, dim_names(2), "y")
+       call register_field(ocean_hgrid_fileobj_domain, "x", "double", dim_names)
+       call register_field(ocean_hgrid_fileobj_domain, "y", "double", dim_names)
+       call read_data(ocean_hgrid_fileobj_domain, 'x', tmpx)
+       call read_data(ocean_hgrid_fileobj_domain, 'y', tmpy)
+       call close_file(ocean_hgrid_fileobj_domain)
 
-  select case( grid_version )
-  case( VERSION_0 )
-     call read_data(ocean_hgrid, "gridlon_c",      grid_x_c, no_domain = .true.)
-     call read_data(ocean_hgrid, "gridlat_c",      grid_y_c, no_domain = .true.)
-  case( VERSION_1 )
-     call read_data(ocean_hgrid, "grid_x_C",      grid_x_c, no_domain = .true.)
-     call read_data(ocean_hgrid, "grid_y_C",      grid_y_c, no_domain = .true.)
-  case( VERSION_2 )
-     allocate(tmpx(2*ni+1, 2*nj+1), tmpy(2*ni+1, 2*nj+1) )
-     call read_data(ocean_hgrid, "x", tmpx, no_domain=.TRUE.)
-     call read_data(ocean_hgrid, "y", tmpy, no_domain=.TRUE.)
-     do i = 1, ni
-        grid_x_c(i) = tmpx(2*i,  2) 
-     enddo
-
-     lon_Tripol = ni/4 ! 90 for 1 degree grid
-     do j = 1, nj  
-        grid_y_c(j) = tmpy(2*lon_Tripol+1 , 2*j)
-     enddo
-  end select
-
+ 
   allocate(tmp(ni+1,nj+1))
   !--- xc
-  select case(grid_version)
-  case(VERSION_0)
-     call read_data(ocean_hgrid, 'geolon_c', tmp(1:ni,1:nj), no_domain = .true.)
-  case(VERSION_1)
-     call read_data(ocean_hgrid, 'x_C', tmp(1:ni,1:nj), no_domain = .true.)   
-  case(VERSION_2)
      tmp(1:ni+1,1:nj+1) = tmpx(1:2*ni+1:2,1:2*nj+1:2)
-  end select
   x_c = tmp
 
   !--- yc
-  select case(grid_version)
-  case(VERSION_0)
-     call read_data(ocean_hgrid, 'geolat_c', tmp(1:ni,1:nj), no_domain = .true.)
-  case(VERSION_1)
-     call read_data(ocean_hgrid, 'y_C', tmp(1:ni,1:nj), no_domain = .true.)   
-  case(VERSION_2)
      tmp(1:ni+1,1:nj+1) = tmpy(1:2*ni+1:2,1:2*nj+1:2)
-  end select
   y_c = tmp
 
-!--- wet / depth
-   select case(grid_version)
-     case(VERSION_0)
-        call read_data(ocean_hgrid, 'wet', grid_wet, domain)
-     case (VERSION_1)
-        call read_data(ocean_hgrid, 'wet', grid_wet, domain)
-     case (VERSION_2)
-        if (field_exist(topog_file,'depth')) then
-           call read_data(topog_file,'depth',grid_wet, domain)
-           where ( grid_wet > 0.0 )
+  !--- wet / depth
+  allocate(depth(isc:iec,jsc:jec))
+       if ( .not. open_file(ocean_topog_fileobj, topog_file, "read", Domain)) then
+          call mpp_error(FATAL, 'set_ice_grid: error opening '//trim(topog_file))
+       endif
+       call get_variable_dimension_names(ocean_topog_fileobj, "depth", dim_names)
+       call register_axis(ocean_topog_fileobj, dim_names(1), "x")
+       call register_axis(ocean_topog_fileobj, dim_names(2), "y")
+       call register_field(ocean_topog_fileobj, "depth", "double", dim_names)
+       call read_data(ocean_topog_fileobj, 'depth', depth(isc:iec,jsc:jec))
+       call close_file(ocean_topog_fileobj)
+       
+     
+           where ( depth > 0.0 )
               grid_wet = 1.0
            elsewhere 
               grid_wet = 0.0
            end where
-        else
-           call mpp_error(FATAL,'depth field does not exist in topog_file')
-        endif
-   end select
     
    geolon=x_c; geolat=y_c; wet=grid_wet
 

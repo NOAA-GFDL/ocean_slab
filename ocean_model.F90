@@ -118,13 +118,17 @@ module ocean_model_mod
                              mpp_define_layout, mpp_get_compute_domain,      &
                              mpp_get_layout, FOLD_NORTH_EDGE, CYCLIC_GLOBAL_DOMAIN
   use mpp_domains_mod, only: mpp_define_io_domain
+  use mpp_domains_mod, only: CENTER, NORTH, EAST
   use mpp_parameter_mod, only: AGRID, BGRID_NE, CGRID_NE, BGRID_SW, CGRID_SW
 
-  use fms_mod, only: close_file, check_nml_error, error_mesg, NOTE, &
-                     WARNING, FATAL, write_version_number, stdlog, open_restart_file, &
-                     file_exist, read_data, write_data, set_domain, mpp_pe,       &
-                     mpp_root_pe, open_restart_file
-
+  use fms_mod, only: check_nml_error, error_mesg, NOTE, &
+                     WARNING, FATAL, write_version_number, stdlog,mpp_pe,       &
+                     mpp_root_pe
+  use fms2_io_mod,      only: register_restart_field, read_restart, write_restart, &
+                              FmsNetcdfDomainFile_t, fms2_open_file=>open_file
+  use fms2_io_mod,      only: get_num_dimensions, get_dimension_names, &
+                              get_dimension_size, register_axis, check_if_open
+  
   use diag_manager_mod, only: diag_axis_init, register_diag_field, send_data
 
   use ocean_grids_mod, only: ocean_grids_init, set_ocean_grid_size, set_ocean_hgrid_arrays
@@ -372,6 +376,7 @@ character(len=128), parameter :: tagname = '$Name$'
 
 !-----------------------------------------------------------------------
 !-------- mpp domain2d types ---------
+  type(FmsNetcdfDomainFile_t) :: restart_fileobj ! restart file object opened in ice_model_init
 
 contains
 
@@ -412,6 +417,9 @@ contains
     integer :: rcode, ncid, varid, dims(4), start(4), nread(4)
     character(len=80) :: domainname
     integer, dimension(2) :: axt
+    type(FmsNetcdfDomainFile_t) :: fileobj ! netCDF file object returned by call to fms2_open_file
+    character(len=64) :: restart_file
+    logical           :: file_open_success ! result returned by call to fms2_open_file
     
     module_is_initialized = .TRUE.
     
@@ -419,6 +427,7 @@ contains
     Ocean_state%is_ocean_pe = Ocean_sfc%is_ocean_pe
     if (.not.ocean_state%is_ocean_pe) return
     Ocean_state%ocean_time  = Time_in
+
 !
 ! read namelist
 !
@@ -494,16 +503,17 @@ contains
 
 !   call get_sea_surface(Ocean_state%ocean_time, Ocean_sfc%t_surf, dum2, dum1)
 
-    if ( file_exist('INPUT/ocean_model.res')) then
+    restart_file = 'INPUT/ocean_model.res.nc'
 
-!         ---- set domain for global i/o ----
-        call set_domain ( Ocean_sfc%Domain )
-       unit = open_restart_file ('INPUT/ocean_model.res','read')
-        call read_data ( unit, Ocean_sfc%t_surf )
-        call read_data ( unit, Ocean_sfc%u_surf )
-        call read_data ( unit, Ocean_sfc%v_surf )
-        call read_data ( unit, Ocean_sfc%frazil )
-        call close_file (unit)
+    !call mpp_define_io_domain ( Ocean_sfc%Domain , (/ 1, 1 /)) 
+    file_open_success=fms2_open_file(fileobj, trim(restart_file),"read", &
+                                     Ocean_sfc%Domain, is_restart=.true.)
+    if (file_open_success) then
+       call register_restart_field(fileobj, "t_surf", Ocean_sfc%t_surf)
+       call register_restart_field(fileobj, "t_surf", Ocean_sfc%u_surf)
+       call register_restart_field(fileobj, "t_surf", Ocean_sfc%v_surf)
+       call register_restart_field(fileobj, "t_surf", Ocean_sfc%frazil)
+       call read_restart(fileobj)
     else
 !     Cold start ssts are 0C poleward of 65 deg lat and 28C at equator
         Ocean_sfc%t_surf = 34*cos(pi*geo_lat/180.)**2 - 6. + Tfreeze
@@ -811,24 +821,65 @@ contains
 ! </PUBLICROUTINE>
     integer :: yr, mo, dy, hr, mn, sc
     integer :: unit
+    character(len=200) :: restart_file ! restart file name
+    type(FmsNetcdfDomainFile_t) :: fileobj ! netCDF file object returned by call to fms2_open_file
+    logical :: file_open_success
+    integer :: num_restart_dims ! number of dimensions in the netcdf file
+    character(len=32), allocatable :: dim_names(:) ! dimension names
+    integer, allocatable :: dim_lengths(:) ! dimension lengths
+    integer :: i
+    
+    ! write the data to the restart file
+    restart_file = "RESTART/ocean_model.res.nc"
+    !call mpp_define_io_domain(Ocean_sfc%Domain, (/1,1/)) 
+    file_open_success=fms2_open_file(fileobj, trim(restart_file),"write", &
+                                     Ocean_sfc%Domain, is_restart=.true.)
+    if (file_open_success) then
+      ! define the global axes and register them to the file object
+      num_restart_dims = get_num_dimensions(fileobj)
+      allocate(dim_names(num_restart_dims))
+      dim_names(:)=""
+      call get_dimension_names(fileobj, dim_names)
+      allocate(dim_lengths(num_restart_dims))
+      do i=1,num_restart_dims
+        call get_dimension_size(fileobj, trim(dim_names(i)), dim_lengths(i))
+      enddo
 
-!    ---- set domain for global i/o ----
-    call set_domain ( Ocean_sfc%Domain )
-
-    unit = open_restart_file ('RESTART/ocean_model.res','write')
-
-    call write_data ( unit, Ocean_sfc%t_surf )
-    call write_data ( unit, Ocean_sfc%u_surf )
-    call write_data ( unit, Ocean_sfc%v_surf )
-    call write_data ( unit, Ocean_sfc%frazil )
-
-    call close_file (unit)
+      call sis_register_axes(fileobj, dim_names, dim_lengths)
+      ! register the restart variables
+       call register_restart_field(fileobj, "t_surf", Ocean_sfc%t_surf)
+       call register_restart_field(fileobj, "t_surf", Ocean_sfc%u_surf)
+       call register_restart_field(fileobj, "t_surf", Ocean_sfc%v_surf)
+       call register_restart_field(fileobj, "t_surf", Ocean_sfc%frazil)
+       call write_restart(fileobj)
+    else
+       call error_mesg( 'ocean_model_end', 'Cannot open restarts for write.', FATAL )
+    endif
 
     module_is_initialized = .FALSE.
     
   end subroutine ocean_model_end
+!> register axes to an open netCDF file object
+subroutine sis_register_axes(fileobj, axes_names, axes_lengths)
+  type(FmsNetcdfDomainFile_t), intent(inout) :: fileobj !< netCDF file object returned by call to fms2_open_file
+  character(len=*), dimension(:), intent(in) :: axes_names !< names of the axes
+  integer, dimension(:), intent(in) :: axes_lengths !< lengths of the axes
+  ! local
+  integer :: i
+  if (.not.(check_if_open(fileobj))) &
+    call error_mesg('sis_register_axes','netCDF file object is not open. Call fms2_open_file(fileobj,...)', FATAL)
+  do i=1,size(axes_names,1)
+    select case (trim(axes_names(i)))
+      case ('xaxis_1'); call register_axis(fileobj,'xaxis_1','x', domain_position=CENTER)
+      case ('xaxis_2'); call register_axis(fileobj,'xaxis_2','x', domain_position=CENTER)
+      case ('yaxis_1'); call register_axis(fileobj,'yaxis_1','y', domain_position=CENTER)
+      case ('yaxis_2'); call register_axis(fileobj,'yaxis_2','y', domain_position=CENTER)
+      case default ; call register_axis(fileobj, trim(axes_names(i)), axes_lengths(i))
+    end select
+  enddo
+end subroutine sis_register_axes
 ! </SUBROUTINE>
- 
+
 !#######################################################################
 ! <SUBROUTINE NAME="ocean_model_restart">
 !
