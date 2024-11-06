@@ -510,9 +510,9 @@ contains
                                      Ocean_sfc%Domain, is_restart=.true.)
     if (file_open_success) then
        call register_restart_field(fileobj, "t_surf", Ocean_sfc%t_surf)
-       call register_restart_field(fileobj, "t_surf", Ocean_sfc%u_surf)
-       call register_restart_field(fileobj, "t_surf", Ocean_sfc%v_surf)
-       call register_restart_field(fileobj, "t_surf", Ocean_sfc%frazil)
+       call register_restart_field(fileobj, "u_surf", Ocean_sfc%u_surf)
+       call register_restart_field(fileobj, "v_surf", Ocean_sfc%v_surf)
+       call register_restart_field(fileobj, "frazil", Ocean_sfc%frazil)
        call read_restart(fileobj)
     else
 !     Cold start ssts are 0C poleward of 65 deg lat and 28C at equator
