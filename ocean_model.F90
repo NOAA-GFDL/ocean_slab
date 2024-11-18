@@ -108,11 +108,14 @@
 module ocean_model_mod
 
   use    constants_mod, only:  Tfreeze, hlv, hlf, pi, rho0r   ! MS mod
+  !TFREEZE  = 273.16_r8_kind            !< Freezing temperature of fresh water [K]
 
   use time_manager_mod, only: time_type, operator(+), operator(>), get_date, &
                               get_time, set_time
 
   use mpp_mod,         only: input_nml_file, mpp_pe, mpp_npes
+  use mpp_mod,         only: mpp_clock_id, mpp_clock_begin, mpp_clock_end
+  use mpp_mod,         only: CLOCK_COMPONENT, CLOCK_SUBCOMPONENT, CLOCK_MODULE
 
   use mpp_domains_mod, only: mpp_domains_init, mpp_define_domains, domain2D, &
                              mpp_define_layout, mpp_get_compute_domain,      &
@@ -323,61 +326,31 @@ character(len=128), parameter :: tagname = '$Name$'
   logical :: module_is_initialized = .FALSE.
   logical :: stock_warning_issued  = .FALSE.
 !
-! namelist
-!
-  real    :: mixed_layer_depth = 50.
-  real    :: mixed_layer_salin = 33.333
-  integer :: layout(2)=(/0,0/)
-  logical :: do_qflux_adj     = .false.       ! TK mod
-  logical :: do_restore_sst   = .false.       ! TK mod
-  logical :: do_restore_histsst = .false.     ! LAT mod: 3/6/09 historical SST
-  real    :: sst_restore_timescale   =  5.0   ! TK mod; restoring time scale for SST in days
-  real    :: uniform_init_t_surf = -273.0
-  logical :: do_amip = .false.
-  logical :: do_nh3_atm_ocean_exchange = .false.
-  logical :: do_dms_atm_ocean_exchange = .false.
 ! <NAMELIST NAME="ocean_model_nml">
-!   <DATA NAME="mixed_layer_depth" UNITS="meters"
-!         TYPE="real" DEFAULT="50.0">
-!     Depth of the mixed layer
-!   </DATA>
-!   <DATA NAME="mixed_layer_salin" UNITS="parts per thousand"
-!         TYPE="real" DEFAULT="33.333">
-!     Salinitiy of the mixed layer
-!   </DATA>
-!   <DATA NAME="layout" UNITS=" "
-!         TYPE="integer" DEFAULT="(/0,0/)">
-!     Multiple processor layout variable
-!   </DATA>
-!   <DATA NAME="do_qflux_adj" UNITS=" "
-!         TYPE="logical" DEFAULT=".false.">
-!     Add qflux adjustment to mixed layer tendency equation?
-!   </DATA>
-!   <DATA NAME="do_restore_sst" UNITS=" "
-!         TYPE="logical" DEFAULT=".false.">
-!     Restore mixed layer temperature toward observed SST?
-!   </DATA>
-!   <DATA NAME="do_restore_histsst" UNITS=" "
-!         TYPE="logical" DEFAULT=".false.">
-!     Restore mixed layer temperature toward observed historical SST? In this
-!     case, the HadISST1_SST_Dec1869-2004_1x1.nc data.
-!   </DATA>
-!   <DATA NAME="sst_restore_timescale" UNITS="days"
-!         TYPE="real" DEFAULT="5.0.">
-!     Time scale for mixed layer temperature restoring (if used)
-!   </DATA>
-! </NAMELIST>
-
+!
+  real    :: mixed_layer_depth = 50.          ! Depth of the mixed layer UNITS="meters"
+  real    :: mixed_layer_salin = 33.333       ! Salinitiy of the mixed layer UNITS="parts per thousand" 
+  integer :: layout(2)=(/0,0/)                ! Multiple processor layout variable
+  logical :: do_qflux_adj     = .false.       ! Add qflux adjustment to mixed layer tendency equation
+  logical :: do_restore_sst   = .false.       ! TK mod
+  logical :: do_restore_histsst = .false.     ! Restore mixed layer temperature toward observed historical SST
+                                              ! In this case, the HadISST1_SST_Dec1869-2004_1x1.nc data.
+  real    :: sst_restore_timescale   =  5.0   ! Time scale for mixed layer temperature restoring UNITS="days"
+  real    :: uniform_init_t_surf = -273.0
+  logical :: do_gflux = .false.                  !use generic_coupler_flux mod for gas exchange
+  logical :: do_nh3_atm_ocean_exchange = .false. !use generic_coupler_flux mod for gas exchange
+  logical :: do_dms_atm_ocean_exchange = .false. !use generic_coupler_flux mod for gas exchange
+  logical :: sst_obs_is_kelvin = .false.
   namelist /ocean_model_nml/ mixed_layer_depth, mixed_layer_salin, layout, &
                              do_qflux_adj, do_restore_sst, do_restore_histsst,&
-                             sst_restore_timescale, uniform_init_t_surf, do_amip, &
-                             do_nh3_atm_ocean_exchange,do_dms_atm_ocean_exchange
-                             ! LAT Mod: 3/6/09 - added do_restore_histsst
+                             sst_restore_timescale, uniform_init_t_surf, do_gflux, &
+                             do_nh3_atm_ocean_exchange,do_dms_atm_ocean_exchange, &
+                             sst_obs_is_kelvin
 
-!-----------------------------------------------------------------------
 !-------- mpp domain2d types ---------
   type(FmsNetcdfDomainFile_t) :: restart_fileobj ! restart file object opened in ice_model_init
 
+  integer :: id_clock_overrides, id_clock_gfluxes
 contains
 
 ! <SUBROUTINE NAME="ocean_model_init">
@@ -420,9 +393,9 @@ contains
     type(FmsNetcdfDomainFile_t) :: fileobj ! netCDF file object returned by call to fms2_open_file
     character(len=64) :: restart_file
     logical           :: file_open_success ! result returned by call to fms2_open_file
-    
+
     module_is_initialized = .TRUE.
-    
+
     allocate (Ocean_state)
     Ocean_state%is_ocean_pe = Ocean_sfc%is_ocean_pe
     if (.not.ocean_state%is_ocean_pe) return
@@ -454,7 +427,6 @@ contains
     domainname = 'ML Ocean'
     call mpp_define_domains( (/1,im,1,jm/), layout, Ocean_sfc%Domain, xflags=CYCLIC_GLOBAL_DOMAIN, &
          name=domainname, yflags=FOLD_NORTH_EDGE )
-!         yflags=CYCLIC_GLOBAL_DOMAIN )
     call mpp_define_io_domain(Ocean_sfc%Domain, (/1, 1/))
     call mpp_get_compute_domain( Ocean_sfc%Domain, is, ie, js, je )
 
@@ -488,7 +460,7 @@ contains
               Ocean_sfc%u_surf (is:ie,js:je), &
               Ocean_sfc%v_surf (is:ie,js:je), &
               Ocean_sfc%sea_lev(is:ie,js:je), &
-            Ocean_sfc%frazil (is:ie,js:je))
+              Ocean_sfc%frazil (is:ie,js:je))
     Ocean_sfc%sea_lev = 0.       
     Ocean_sfc%s_surf  = mixed_layer_salin;
 
@@ -505,10 +477,12 @@ contains
 
     restart_file = 'INPUT/ocean_model.res.nc'
 
-    !call mpp_define_io_domain ( Ocean_sfc%Domain , (/ 1, 1 /)) 
     file_open_success=fms2_open_file(fileobj, trim(restart_file),"read", &
                                      Ocean_sfc%Domain, is_restart=.true.)
     if (file_open_success) then
+       call register_axis(fileobj,'x','x')
+       call register_axis(fileobj,'y','y')
+       ! register the restart variables
        call register_restart_field(fileobj, "t_surf", Ocean_sfc%t_surf)
        call register_restart_field(fileobj, "u_surf", Ocean_sfc%u_surf)
        call register_restart_field(fileobj, "v_surf", Ocean_sfc%v_surf)
@@ -537,6 +511,8 @@ contains
                                         do_nh3_atm_ocean_exchange,do_dms_atm_ocean_exchange)         
     endif
      
+    id_clock_overrides = mpp_clock_id('(ocean_slab: data_overrides)' ,grain=CLOCK_MODULE)
+    id_clock_gfluxes   = mpp_clock_id('(ocean_slab: generic_fluxes)' ,grain=CLOCK_MODULE)
   end subroutine ocean_model_init
 ! </SUBROUTINE>
 
@@ -612,30 +588,27 @@ contains
       ! </ERROR>
         call error_mesg( 'update_ocean_model', 'Slab ocean_model not correctly initialized.', FATAL )
 
-      !check if required boundary fields have been initialized
-      if( .NOT.ASSOCIATED(Ice_ocean_boundary%sw_flux_nir_dir) .OR. &
-          .NOT.ASSOCIATED(Ice_ocean_boundary%sw_flux_nir_dif) .OR. &
-          .NOT.ASSOCIATED(Ice_ocean_boundary%sw_flux_vis_dir) .OR. &
-          .NOT.ASSOCIATED(Ice_ocean_boundary%sw_flux_vis_dif) .OR. &
-          .NOT.ASSOCIATED(Ice_ocean_boundary%lw_flux) .OR. &
-          .NOT.ASSOCIATED(Ice_ocean_boundary%fprec)   .OR. &
-          .NOT.ASSOCIATED(Ice_ocean_boundary%calving) .OR. &
-          .NOT.ASSOCIATED(Ice_ocean_boundary%t_flux)  .OR. &
-          .NOT.ASSOCIATED(Ice_ocean_boundary%q_flux) ) &
-      !<ERROR MSG="Ice_ocean_boundary not correctly initialized." STATUS="FATAL">
+    !check if required boundary fields have been initialized
+    if( .NOT.ASSOCIATED(Ice_ocean_boundary%sw_flux_nir_dir) .OR. &
+        .NOT.ASSOCIATED(Ice_ocean_boundary%sw_flux_nir_dif) .OR. &
+        .NOT.ASSOCIATED(Ice_ocean_boundary%sw_flux_vis_dir) .OR. &
+        .NOT.ASSOCIATED(Ice_ocean_boundary%sw_flux_vis_dif) .OR. &
+        .NOT.ASSOCIATED(Ice_ocean_boundary%lw_flux) .OR. &
+        .NOT.ASSOCIATED(Ice_ocean_boundary%fprec)   .OR. &
+        .NOT.ASSOCIATED(Ice_ocean_boundary%calving) .OR. &
+        .NOT.ASSOCIATED(Ice_ocean_boundary%t_flux)  .OR. &
+        .NOT.ASSOCIATED(Ice_ocean_boundary%q_flux) ) &
+     !<ERROR MSG="Ice_ocean_boundary not correctly initialized." STATUS="FATAL">
       ! The Ice_ocean_boundary variable was not correctly initialized.
       !</ERROR>
          call error_mesg( 'Update_ocean_model', 'Ice_ocean_boundary not correctly initialized.', FATAL )
 
-      pme = 0.0        ! MS mod
-      river = 0.0      ! MS mod
-      hflx = 0.0
-      net_hflx = 0.0   ! TK Mod
+    pme = 0.0        ! MS mod
+    river = 0.0      ! MS mod
+    hflx = 0.0
+    net_hflx = 0.0   ! TK Mod
 
-      call mpp_get_compute_domain( Ocean_sfc%Domain, is, ie, js, je )
-      if (do_amip) then
-         call get_sea_surface(Ocean_state%ocean_time, sst)                 
-      else
+    call mpp_get_compute_domain( Ocean_sfc%Domain, is, ie, js, je )
       ! mlcp = 4e6*mixed_layer_depth   TK Mod: removed extra statement.
       ! TK Mods to implement qflux adjusted or restoring mixed layer models
       ! Original Galway Code (next 5 lines) for reference with SW flux partition from Nalanda
@@ -652,39 +625,34 @@ contains
 
 ! LAT mod: 3/6/09 - SST restoring must be either from the climatology or 
 ! historical datasets.
-      if (do_restore_sst .and. do_restore_histsst) then
-         call error_mesg('Update_ocean_model', &
-                     'do_restore_sst and do_restore_histsst cannot both be set to true.', FATAL)
-      endif
+    if (do_restore_sst .and. do_restore_histsst) then
+       call error_mesg('Update_ocean_model', &
+                   'do_restore_sst and do_restore_histsst cannot both be set to true.', FATAL)
+    endif
  
 ! LAT mod: 3/6/09 - added option for restoring to historical SSTs
-      if (do_restore_sst .or. do_restore_histsst) then
-     
+    if (do_restore_sst .or. do_restore_histsst .or. do_gflux) then
 ! TK Mod (1/09/2004) moved this statement inside this if statement
 !    since it is only needed if sst restoring is active.
-!    (for spec_ice = true, the sst's are read in in ice_model.f90)  
-
+!    (for spec_ice = true, the sst's are read in in ice_model.f90)
         call get_sea_surface(Ocean_state%ocean_time, sst)
-
 !  TK Mod: 4/24/04
         if (id_sst_obs    > 0) &
           sent = send_data(id_sst_obs, sst, Ocean_state%ocean_time, mask=Ocean_state%mask)
 !  LAT Mod: 3/6/09 - added diagnostic id for historical restoring SSTs
         if (id_sst_histobs    > 0) &
           sent = send_data(id_sst_histobs, sst, Ocean_state%ocean_time, mask=Ocean_state%mask)
-      
-          ! Find the heat flux restoring term (qflux_restore_sst) due to sst
-          ! restoring. The qflux_restore_sst values are saved for use in later
-          ! flux adjusted runs. To find the sst restoring, use the observed sst
-          ! for the date (stored in sst, which has a dual role in this routine)
-    
-          where (Ocean_state%mask)
-            qflux_restore_sst = (sst - Ocean_sfc%t_surf) &
-                                 * mlcp / (sst_restore_timescale * 86400)                  
-          end where
-      end if
+        ! Find the heat flux restoring term (qflux_restore_sst) due to sst
+        ! restoring. The qflux_restore_sst values are saved for use in later
+        ! flux adjusted runs. To find the sst restoring, use the observed sst
+        ! for the date (stored in sst, which has a dual role in this routine)
+        where (Ocean_state%mask)
+          qflux_restore_sst = (sst - Ocean_sfc%t_surf) &
+                               * mlcp / (sst_restore_timescale * 86400)
+        end where
+    end if
 
-      if (do_qflux_adj) then
+    if (do_qflux_adj) then
   
   !   Find the current climatological heat flux adjustment (qflux_adj).  
   !   The qflux_adj can be added to the heat flux to find the net
@@ -693,18 +661,13 @@ contains
   !   Note that any ice model contributions need to be added in, which
   !   is handled in an off-line calculation to derive the final qflux
   !   adjustment.  These include ice restoring and ice lid contributions.
-
         call get_heat_flux_adj (Ocean_state%ocean_time, qflux_adj)       
-
-      else
+    else
         qflux_adj = 0.0
-      end if
+    end if
     
-      where (Ocean_state%mask)
-
-! <PUBLICCOMMENT>
+    where (Ocean_state%mask)
 ! The following are some key equations for this model:
-     
        hflx = Ice_ocean_boundary%sw_flux_nir_dir + Ice_ocean_boundary%sw_flux_nir_dif + &
               Ice_ocean_boundary%sw_flux_vis_dir + Ice_ocean_boundary%sw_flux_vis_dif + &
               Ice_ocean_boundary%lw_flux - (Ice_ocean_boundary%fprec+Ice_ocean_boundary%calving)*hlf - &
@@ -717,81 +680,82 @@ contains
        pme = (Ice_ocean_boundary%lprec + Ice_ocean_boundary%fprec - Ice_ocean_boundary%q_flux)*rho0r   ! MS mod
        river = (Ice_ocean_boundary%runoff + Ice_ocean_boundary%calving)*rho0r                    ! MS mod
 
-! </PUBLICCOMMENT>     
-      end where
+    end where
 
 !   End of TK Mods Section
 
-      where (Ocean_state%mask .and. Ocean_sfc%t_surf < Tfreeze-0.054*mixed_layer_salin)
+    where (Ocean_state%mask .and. Ocean_sfc%t_surf < Tfreeze-0.054*mixed_layer_salin)
           Ocean_sfc%frazil = (Tfreeze-0.054*mixed_layer_salin-Ocean_sfc%t_surf)*mlcp
           Ocean_sfc%t_surf =  Tfreeze-0.054*mixed_layer_salin
-      else where
+    else where
           Ocean_sfc%frazil = 0.0
-      end where
+    end where
 
-      end if ! .not. do_amip
 !-----------------------------------------------------------------------
-      if (do_nh3_atm_ocean_exchange .or. do_dms_atm_ocean_exchange) then
+    if (do_nh3_atm_ocean_exchange .or. do_dms_atm_ocean_exchange) then
          nh4_surf(:,:) = 0; ph_surf(:,:)=8.0;salt_surf(:,:)=33.0         
+         call mpp_clock_begin(id_clock_overrides)
          call data_override('OCN', 'nh4_surf', nh4_surf, Ocean_state%ocean_time)
          call data_override('OCN', 'ph_surf',  ph_surf, Ocean_state%ocean_time)
          call data_override('OCN', 'salt_surf',  salt_surf, Ocean_state%ocean_time)
          dms_surf(:,:) = 0
          call data_override('OCN', 'dms_surf', dms_surf, Ocean_state%ocean_time)
+         call mpp_clock_end(id_clock_overrides)
 
+         call mpp_clock_begin(id_clock_gfluxes)
          call generic_coupler_fluxes_set_iob(Ocean_state%ocean_time, is, ie, js, je, sst, Ocean_state%mask, &
                                              do_nh3_atm_ocean_exchange,do_dms_atm_ocean_exchange,&
                                              dms_surf,nh4_surf,ph_surf,salt_surf,& 
                                              ocean_sfc%fields,Ice_ocean_boundary%fluxes)
-      end if
+         call mpp_clock_end(id_clock_gfluxes)
+    end if
 
-      sst = 0.0; where (Ocean_state%mask) sst = Ocean_sfc%t_surf-Tfreeze
+    sst = 0.0; where (Ocean_state%mask) sst = Ocean_sfc%t_surf-Tfreeze
 
-      if (id_sst    > 0) &
+    if (id_sst    > 0) &
            sent = send_data(id_sst, sst, Ocean_state%ocean_time, mask=Ocean_state%mask)
-      if (id_hflx   > 0) &
+    if (id_hflx   > 0) &
            sent = send_data(id_hflx, hflx, Ocean_state%ocean_time, mask=Ocean_state%mask)
-      if (id_swflx_nir_dir  > 0) &
+    if (id_swflx_nir_dir  > 0) &
            sent = send_data(id_swflx_nir_dir, Ice_ocean_boundary%sw_flux_nir_dir, Ocean_state%ocean_time, mask=Ocean_state%mask)
-      if (id_swflx_nir_dif  > 0) &
+    if (id_swflx_nir_dif  > 0) &
            sent = send_data(id_swflx_nir_dif, Ice_ocean_boundary%sw_flux_nir_dif, Ocean_state%ocean_time, mask=Ocean_state%mask)
-      if (id_swflx_vis_dir  > 0) &
+    if (id_swflx_vis_dir  > 0) &
            sent = send_data(id_swflx_vis_dir, Ice_ocean_boundary%sw_flux_vis_dir, Ocean_state%ocean_time, mask=Ocean_state%mask)
-      if (id_swflx_vis_dif  > 0) &
+    if (id_swflx_vis_dif  > 0) &
            sent = send_data(id_swflx_vis_dif, Ice_ocean_boundary%sw_flux_vis_dif, Ocean_state%ocean_time, mask=Ocean_state%mask)
-      if (id_lwflx  > 0) &
+    if (id_lwflx  > 0) &
            sent = send_data(id_lwflx, Ice_ocean_boundary%lw_flux, Ocean_state%ocean_time, mask=Ocean_state%mask)
-      if (id_shflx  > 0) &
+    if (id_shflx  > 0) &
            sent = send_data(id_shflx, -Ice_ocean_boundary%t_flux, Ocean_state%ocean_time, mask=Ocean_state%mask)
-      if (id_lhflx  > 0) &
+    if (id_lhflx  > 0) &
            sent = send_data(id_lhflx, -Ice_ocean_boundary%q_flux*hlv, Ocean_state%ocean_time, mask=Ocean_state%mask)
-      if (id_snwflx > 0) &
+    if (id_snwflx > 0) &
            sent = send_data(id_snwflx, -Ice_ocean_boundary%fprec*hlf, Ocean_state%ocean_time, mask=Ocean_state%mask)
-      if (id_frazil > 0) &
-           sent = send_data(id_frazil, Ocean_sfc%frazil/dt_ocean, Ocean_state%ocean_time, &
-           mask=Ocean_state%mask)
+    if (id_frazil > 0) &
+           sent = send_data(id_frazil, Ocean_sfc%frazil/dt_ocean, Ocean_state%ocean_time, mask=Ocean_state%mask)
 ! MS mods
-      if (id_pme    > 0) &
+    if (id_pme    > 0) &
            sent = send_data(id_pme, pme, Ocean_state%ocean_time, mask=Ocean_state%mask)
-      if (id_river  > 0) &
+    if (id_river  > 0) &
            sent = send_data(id_river, river, Ocean_state%ocean_time, mask=Ocean_state%mask)
 
 ! TK mods
-      if (do_qflux_adj) then
+    if (do_qflux_adj) then
         if (id_qflx_adj   > 0) &
            sent = send_data(id_qflx_adj, qflux_adj, Ocean_state%ocean_time, mask=Ocean_state%mask)
-      end if      
+    end if      
    
 ! LAT mod: 3/6/09 - added option to send data for restoring historical SSTs
-      if (do_restore_sst .or. do_restore_histsst) then
+    if (do_restore_sst .or. do_restore_histsst) then
         if (id_qflux_restore_sst   > 0) &
            sent = send_data(id_qflux_restore_sst, qflux_restore_sst, Ocean_state%ocean_time, mask=Ocean_state%mask)
-      end if      
+    end if      
    
-      if (do_qflux_adj .or. do_restore_sst .or. do_restore_histsst) then
+    if (do_qflux_adj .or. do_restore_sst .or. do_restore_histsst) then
         if (id_net_hflx   > 0) &
            sent = send_data(id_net_hflx, net_hflx, Ocean_state%ocean_time, mask=Ocean_state%mask)
-      end if
+    end if
 
   end subroutine update_ocean_model
 ! </SUBROUTINE>
@@ -831,7 +795,7 @@ contains
     
     ! write the data to the restart file
     restart_file = "RESTART/ocean_model.res.nc"
-    file_open_success=fms2_open_file(fileobj, trim(restart_file),"write", &
+    file_open_success=fms2_open_file(fileobj, trim(restart_file),"overwrite", &
                                      Ocean_sfc%Domain, is_restart=.true.)
     if (file_open_success) then
        call register_axis(fileobj,'x','x')
@@ -1081,47 +1045,24 @@ contains
   end subroutine write_ice_ocean_boundary
 ! </SUBROUTINE>
 
-! <SUBROUTINE NAME="init_default_ice_ocean_boundary">
-
-!   <OVERVIEW>
-! dummy routine
-!   </OVERVIEW>
-
-!   <DESCRIPTION>
-! dummy routine
-!   </DESCRIPTION>
-
-
-! <PUBLICROUTINE>
-
-! dummy routine
 
   subroutine init_default_ice_ocean_boundary(iob)
-
+! dummy routine
     type(ice_ocean_boundary_type),intent(INOUT) :: iob
-! </PUBLICROUTINE>
-
     return
-
   end subroutine init_default_ice_ocean_boundary
-! </SUBROUTINE>
 
 ! dummy interface for ESM coupler
-subroutine ocean_model_init_sfc(Ocean_state,Ocean)
+  subroutine ocean_model_init_sfc(Ocean_state,Ocean)
 
     type(ocean_state_type),  pointer             :: Ocean_state
     type(ocean_public_type), intent(inout)       :: Ocean
-    
-return
-end subroutine ocean_model_init_sfc
+    return
+  end subroutine ocean_model_init_sfc
 
-subroutine ocean_model_flux_init()
-return
-end subroutine ocean_model_flux_init
-
-
-!#######################################################################
-
+  subroutine ocean_model_flux_init()
+    return
+  end subroutine ocean_model_flux_init
 
 
 !~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~!
@@ -1142,20 +1083,19 @@ real ::  t_sw_freeze = -1.8
 !!              It will not be available here...
 !
 
-icec = 0.0; sst = t_sw_freeze
-if (present(iceh)) iceh = 0.0
+  icec = 0.0; sst = t_sw_freeze
+  if (present(iceh)) iceh = 0.0
 !  TK Mod: change these to ocean grid:
   call data_override('OCN', 'sic_obs', icec, time)
-if (present(iceh)) call data_override('OCN', 'sit_obs', iceh, time)
+  if (present(iceh)) call data_override('OCN', 'sit_obs', iceh, time)
 !  LAT Mod: 3/6/09 - added override for restoring historical SST case
   if (do_restore_histsst) then
     call data_override('OCN', 'sst_histobs', sst, time)
   else
     call data_override('OCN', 'sst_obs', sst, time)
   endif
-!  call data_override('ICE', 'sic_obs', icec, time)
-!  call data_override('ICE', 'sit_obs', iceh, time)
-!  call data_override('ICE', 'sst_obs', sst, time)
+! Convert sst to C if it is in Kelvin
+  if(sst_obs_is_kelvin) sst = sst - Tfreeze 
 
   !nh4_surf mol/m3
 
@@ -1187,6 +1127,7 @@ if (present(iceh)) call data_override('OCN', 'sit_obs', iceh, time)
   cn(:,:,2) = icec
   cn(:,:,1) = 1-cn(:,:,2)
   end if
+! Convert sst to Kelvin
   ts = sst+Tfreeze
 
   return
