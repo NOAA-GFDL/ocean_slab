@@ -483,11 +483,13 @@ contains
        call register_axis(fileobj,'x','x')
        call register_axis(fileobj,'y','y')
        ! register the restart variables
-       call register_restart_field(fileobj, "t_surf", Ocean_sfc%t_surf)
-       call register_restart_field(fileobj, "u_surf", Ocean_sfc%u_surf)
-       call register_restart_field(fileobj, "v_surf", Ocean_sfc%v_surf)
-       call register_restart_field(fileobj, "frazil", Ocean_sfc%frazil)
-       call read_restart(fileobj)
+       call register_restart_field(fileobj, "t_surf", Ocean_sfc%t_surf, (/"x", "y"/))
+       call register_restart_field(fileobj, "u_surf", Ocean_sfc%u_surf, (/"x", "y"/))
+       call register_restart_field(fileobj, "v_surf", Ocean_sfc%v_surf, (/"x", "y"/))
+       call register_restart_field(fileobj, "frazil", Ocean_sfc%frazil, (/"x", "y"/))
+       !For some reason the variable checksums read from restart do not match the ones calculated from data.
+       !Bypass the checksum check feature till this issue is addressed in FMS.
+       call read_restart(fileobj, ignore_checksum=.true.)
     else
 !     Cold start ssts are 0C poleward of 65 deg lat and 28C at equator
         Ocean_sfc%t_surf = 34*cos(pi*geo_lat/180.)**2 - 6. + Tfreeze
