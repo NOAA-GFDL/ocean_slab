@@ -337,13 +337,14 @@ character(len=128), parameter :: tagname = '$Name$'
                                               ! In this case, the HadISST1_SST_Dec1869-2004_1x1.nc data.
   real    :: sst_restore_timescale   =  5.0   ! Time scale for mixed layer temperature restoring UNITS="days"
   real    :: uniform_init_t_surf = -273.0
-  logical :: do_gflux = .false.                  !use generic_coupler_flux mod for gas exchange
+  logical :: do_amip = .false.                   !bypass all ocean slab calculation, get sst from observation
+  logical :: do_gflux_sst_obs = .false.          !use generic_coupler_flux mod for gas exchange, use observed sst
   logical :: do_nh3_atm_ocean_exchange = .false. !use generic_coupler_flux mod for gas exchange
   logical :: do_dms_atm_ocean_exchange = .false. !use generic_coupler_flux mod for gas exchange
   logical :: sst_obs_is_kelvin = .false.
   namelist /ocean_model_nml/ mixed_layer_depth, mixed_layer_salin, layout, &
                              do_qflux_adj, do_restore_sst, do_restore_histsst,&
-                             sst_restore_timescale, uniform_init_t_surf, do_gflux, &
+                             sst_restore_timescale, uniform_init_t_surf, do_amip, &
                              do_nh3_atm_ocean_exchange,do_dms_atm_ocean_exchange, &
                              sst_obs_is_kelvin
 
@@ -585,9 +586,6 @@ contains
 
     !Check if ocean_model has been initialized:
     if ( .NOT. module_is_initialized ) &
-      !<ERROR MSG="Slab ocean_model not correctly initialized." STATUS="FATAL">
-      ! The slab or mixed-layer type ocean model was not correctly initialized.
-      ! </ERROR>
         call error_mesg( 'update_ocean_model', 'Slab ocean_model not correctly initialized.', FATAL )
 
     !check if required boundary fields have been initialized
@@ -600,30 +598,21 @@ contains
         .NOT.ASSOCIATED(Ice_ocean_boundary%calving) .OR. &
         .NOT.ASSOCIATED(Ice_ocean_boundary%t_flux)  .OR. &
         .NOT.ASSOCIATED(Ice_ocean_boundary%q_flux) ) &
-     !<ERROR MSG="Ice_ocean_boundary not correctly initialized." STATUS="FATAL">
-      ! The Ice_ocean_boundary variable was not correctly initialized.
-      !</ERROR>
          call error_mesg( 'Update_ocean_model', 'Ice_ocean_boundary not correctly initialized.', FATAL )
 
     pme = 0.0        ! MS mod
     river = 0.0      ! MS mod
     hflx = 0.0
     net_hflx = 0.0   ! TK Mod
+    qflux_restore_sst(:,:) = 0.0
 
     call mpp_get_compute_domain( Ocean_sfc%Domain, is, ie, js, je )
-      ! mlcp = 4e6*mixed_layer_depth   TK Mod: removed extra statement.
-      ! TK Mods to implement qflux adjusted or restoring mixed layer models
-      ! Original Galway Code (next 5 lines) for reference with SW flux partition from Nalanda
-      ! where (Ocean_state%mask)
-      !   hflx = Ice_ocean_boundary%sw_flux_nir_dir + Ice_ocean_boundary%sw_flux_nir_dif + &
-      !   Ice_ocean_boundary%sw_flux_vis_dir + Ice_ocean_boundary%sw_flux_vis_dif + &
-      !   Ice_ocean_boundary%lw_flux - (Ice_ocean_boundary%fprec+Ice_ocean_boundary%calving)*hlf - &
-      !   Ice_ocean_boundary%t_flux - Ice_ocean_boundary%q_flux*hlv 
-      !   Ocean_sfc%t_surf = Ocean_sfc%t_surf + dt_ocean*hflx/mlcp
-      ! end where
 
-
-      qflux_restore_sst(:,:) = 0.0
+    if(do_amip) then
+       !No ocean slab calculations are done. 
+       !Get the observed sst for calculation generic_coupler_flux diagnostics
+       call get_sea_surface(Ocean_state%ocean_time, sst)
+    else
 
 ! LAT mod: 3/6/09 - SST restoring must be either from the climatology or 
 ! historical datasets.
@@ -633,7 +622,7 @@ contains
     endif
  
 ! LAT mod: 3/6/09 - added option for restoring to historical SSTs
-    if (do_restore_sst .or. do_restore_histsst .or. do_gflux) then
+    if (do_restore_sst .or. do_restore_histsst) then
 ! TK Mod (1/09/2004) moved this statement inside this if statement
 !    since it is only needed if sst restoring is active.
 !    (for spec_ice = true, the sst's are read in in ice_model.f90)
@@ -655,21 +644,23 @@ contains
     end if
 
     if (do_qflux_adj) then
-  
-  !   Find the current climatological heat flux adjustment (qflux_adj).  
+  !   Find the current climatological heat flux adjustment (qflux_adj).
   !   The qflux_adj can be added to the heat flux to find the net
   !   heat flux anomaly into the mixed layer for the coupled mixed layer expt.
-  
   !   Note that any ice model contributions need to be added in, which
   !   is handled in an off-line calculation to derive the final qflux
   !   adjustment.  These include ice restoring and ice lid contributions.
-        call get_heat_flux_adj (Ocean_state%ocean_time, qflux_adj)       
+        call get_heat_flux_adj (Ocean_state%ocean_time, qflux_adj)
     else
         qflux_adj = 0.0
     end if
-    
+
+    sst=0.0
     where (Ocean_state%mask)
-! The following are some key equations for this model:
+       ! The following are some key equations for this model:
+       ! mlcp = 4e6*mixed_layer_depth   TK Mod: removed extra statement.
+       ! TK Mods to implement qflux adjusted or restoring mixed layer models
+       ! Original Galway Code (next 5 lines) for reference with SW flux partition from Nalanda
        hflx = Ice_ocean_boundary%sw_flux_nir_dir + Ice_ocean_boundary%sw_flux_nir_dif + &
               Ice_ocean_boundary%sw_flux_vis_dir + Ice_ocean_boundary%sw_flux_vis_dif + &
               Ice_ocean_boundary%lw_flux - (Ice_ocean_boundary%fprec+Ice_ocean_boundary%calving)*hlf - &
@@ -678,44 +669,45 @@ contains
        net_hflx(:,:) = hflx(:,:) + qflux_adj(:,:) + qflux_restore_sst(:,:)
 
        Ocean_sfc%t_surf = Ocean_sfc%t_surf + dt_ocean*net_hflx/mlcp
-     
+       sst = Ocean_sfc%t_surf
        pme = (Ice_ocean_boundary%lprec + Ice_ocean_boundary%fprec - Ice_ocean_boundary%q_flux)*rho0r   ! MS mod
        river = (Ice_ocean_boundary%runoff + Ice_ocean_boundary%calving)*rho0r                    ! MS mod
-
     end where
-
-!   End of TK Mods Section
 
     where (Ocean_state%mask .and. Ocean_sfc%t_surf < Tfreeze-0.054*mixed_layer_salin)
           Ocean_sfc%frazil = (Tfreeze-0.054*mixed_layer_salin-Ocean_sfc%t_surf)*mlcp
           Ocean_sfc%t_surf =  Tfreeze-0.054*mixed_layer_salin
+          sst = Ocean_sfc%t_surf
     else where
           Ocean_sfc%frazil = 0.0
     end where
 
-!-----------------------------------------------------------------------
-    if (do_nh3_atm_ocean_exchange .or. do_dms_atm_ocean_exchange) then
-         nh4_surf(:,:) = 0; ph_surf(:,:)=8.0;salt_surf(:,:)=33.0         
-         call mpp_clock_begin(id_clock_overrides)
-         call data_override('OCN', 'nh4_surf', nh4_surf, Ocean_state%ocean_time)
-         call data_override('OCN', 'ph_surf',  ph_surf, Ocean_state%ocean_time)
-         call data_override('OCN', 'salt_surf',  salt_surf, Ocean_state%ocean_time)
-         dms_surf(:,:) = 0
-         call data_override('OCN', 'dms_surf', dms_surf, Ocean_state%ocean_time)
-         call mpp_clock_end(id_clock_overrides)
+    endif ! end .not. do_amip
 
-         call mpp_clock_begin(id_clock_gfluxes)
-         call generic_coupler_fluxes_set_iob(Ocean_state%ocean_time, is, ie, js, je, sst, Ocean_state%mask, &
-                                             do_nh3_atm_ocean_exchange,do_dms_atm_ocean_exchange,&
-                                             dms_surf,nh4_surf,ph_surf,salt_surf,& 
-                                             ocean_sfc%fields,Ice_ocean_boundary%fluxes)
-         call mpp_clock_end(id_clock_gfluxes)
+    !optional gas flux exchange using generic_coupler_fluxes module
+    if (do_nh3_atm_ocean_exchange .or. do_dms_atm_ocean_exchange) then
+       nh4_surf(:,:) = 0; ph_surf(:,:)=8.0;salt_surf(:,:)=33.0         
+       !call mpp_clock_begin(id_clock_overrides)
+       call data_override('OCN', 'nh4_surf', nh4_surf, Ocean_state%ocean_time)
+       call data_override('OCN', 'ph_surf',  ph_surf, Ocean_state%ocean_time)
+       call data_override('OCN', 'salt_surf',  salt_surf, Ocean_state%ocean_time)
+       dms_surf(:,:) = 0
+       call data_override('OCN', 'dms_surf', dms_surf, Ocean_state%ocean_time)
+       !optionally get sst from observations. This was the original intent with do_amip=.true. in sm4.2
+       !if (do_gflux_sst_obs) call get_sea_surface(Ocean_state%ocean_time, sst)
+       !call mpp_clock_end(id_clock_overrides)
+       !call mpp_clock_begin(id_clock_gfluxes)
+       call generic_coupler_fluxes_set_iob(Ocean_state%ocean_time, is, ie, js, je, sst, Ocean_state%mask, &
+                                           do_nh3_atm_ocean_exchange,do_dms_atm_ocean_exchange,&
+                                           dms_surf,nh4_surf,ph_surf,salt_surf,& 
+                                           ocean_sfc%fields,Ice_ocean_boundary%fluxes)
+       !call mpp_clock_end(id_clock_gfluxes)
     end if
 
-    sst = 0.0; where (Ocean_state%mask) sst = Ocean_sfc%t_surf-Tfreeze
-
+    !Convert sst to C for diagnostics
+    !sst = 0.0; where (Ocean_state%mask) sst = Ocean_sfc%t_surf-Tfreeze
     if (id_sst    > 0) &
-           sent = send_data(id_sst, sst, Ocean_state%ocean_time, mask=Ocean_state%mask)
+           sent = send_data(id_sst, sst-Tfreeze, Ocean_state%ocean_time, mask=Ocean_state%mask)
     if (id_hflx   > 0) &
            sent = send_data(id_hflx, hflx, Ocean_state%ocean_time, mask=Ocean_state%mask)
     if (id_swflx_nir_dir  > 0) &
