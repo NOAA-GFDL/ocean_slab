@@ -77,8 +77,6 @@ logical :: verbose_init = .false.
 ! Grid variables
 character(len=256) :: name
 integer :: grid_ni, grid_nj
-real, dimension(:,:), pointer :: x_c, y_c, grid_wet
-real, dimension(:), pointer :: grid_x_c, grid_y_c
 logical :: tripolar, mosaic
 
 !type(ocean_grid_type) :: Grid
@@ -319,81 +317,88 @@ subroutine set_ocean_hgrid_arrays(geolon,geolat,wet,domain)
   integer :: isc, iec, jsc, jec
   integer :: is, ie, js, je
   character(len=20)                   :: dim_names(2) !> Array of dimension names
-  
   ! set the grid points coordinates (degrees) and grid spacing (degrees)
 
 
   grd_file='INPUT/grid_spec.nc'
   topog_file='INPUT/topog.nc'
-  
   ni = grid_ni;nj = grid_nj
 
   if (size(geolon,1).ne.ni+1) call mpp_error(FATAL,'array size mismatch in call to set_ocean_hgrid_arrays')
   if (size(geolon,2).ne.nj+1) call mpp_error(FATAL,'array size mismatch in call to set_ocean_hgrid_arrays')
   if (size(geolat,1).ne.ni+1) call mpp_error(FATAL,'array size mismatch in call to set_ocean_hgrid_arrays')
   if (size(geolat,2).ne.nj+1) call mpp_error(FATAL,'array size mismatch in call to set_ocean_hgrid_arrays')
- 
-  allocate (x_c(ni+1,nj+1))
-  allocate (y_c(ni+1,nj+1))
-  allocate (grid_x_c(ni))
-  allocate (grid_y_c(nj))
-  allocate (grid_wet(size(wet,1),size(wet,2)))
 
   !--- initialize grid data
   call mpp_get_compute_domain( domain, isc, iec, jsc, jec )
-  
-  x_c=0.0;    y_c=0.0;     grid_x_c=0.0; grid_y_c=0.0 ; grid_wet=0.0
-       call mpp_copy_domain(domain, domain2)
-       call mpp_create_super_grid_domain(domain2)
-       call mpp_get_compute_domain(domain2, is, ie, js, je)
-       call mpp_define_io_domain(domain2, (/1,1/))
-       if(is .NE. 2*isc-1 .OR. ie .NE. 2*iec+1 .OR. js .NE. 2*jsc-1 .OR. je .NE. 2*jec+1) then
-          call mpp_error(FATAL, 'ice_grid_mod: supergrid domain is not set properly')
-       endif
-       allocate(tmpx(is:ie, js:je), tmpy(is:ie, js:je) )
-       !< Open the ocean_hgrid file with the supegrid
-       if ( .not. open_file(ocean_hgrid_fileobj_domain, ocean_hgrid, "read", Domain2)) then
-          call mpp_error(FATAL, 'set_ice_grid: error opening '//trim(ocean_hgrid))
-       endif
-       call get_variable_dimension_names(ocean_hgrid_fileobj_domain, "x", dim_names)
-       call register_axis(ocean_hgrid_fileobj_domain, dim_names(1), "x")
-       call register_axis(ocean_hgrid_fileobj_domain, dim_names(2), "y")
-       call register_field(ocean_hgrid_fileobj_domain, "x", "double", dim_names)
-       call register_field(ocean_hgrid_fileobj_domain, "y", "double", dim_names)
-       call read_data(ocean_hgrid_fileobj_domain, 'x', tmpx)
-       call read_data(ocean_hgrid_fileobj_domain, 'y', tmpy)
-       call close_file(ocean_hgrid_fileobj_domain)
+  call mpp_copy_domain(domain, domain2)
+  call mpp_create_super_grid_domain(domain2)
+  call mpp_get_compute_domain(domain2, is, ie, js, je)
+  call mpp_define_io_domain(domain2, (/1,1/))
+  if(is .NE. 2*isc-1 .OR. ie .NE. 2*iec+1 .OR. js .NE. 2*jsc-1 .OR. je .NE. 2*jec+1) then
+    call mpp_error(FATAL, 'ice_grid_mod: supergrid domain is not set properly')
+  endif
+  allocate(tmpx(is:ie, js:je), tmpy(is:ie, js:je) )
+  !< Open the ocean_hgrid file with the supegrid
+  if ( .not. open_file(ocean_hgrid_fileobj_domain, ocean_hgrid, "read", Domain2)) then
+    call mpp_error(FATAL, 'set_ice_grid: error opening '//trim(ocean_hgrid))
+  endif
+  call get_variable_dimension_names(ocean_hgrid_fileobj_domain, "x", dim_names)
+  call register_axis(ocean_hgrid_fileobj_domain, dim_names(1), "x")
+  call register_axis(ocean_hgrid_fileobj_domain, dim_names(2), "y")
+  call register_field(ocean_hgrid_fileobj_domain, "x", "double", dim_names)
+  call register_field(ocean_hgrid_fileobj_domain, "y", "double", dim_names)
+  call read_data(ocean_hgrid_fileobj_domain, 'x', tmpx)
+  call read_data(ocean_hgrid_fileobj_domain, 'y', tmpy)
+  call close_file(ocean_hgrid_fileobj_domain)
 
- 
-  allocate(tmp(ni+1,nj+1))
-  !--- xc
-     tmp(1:ni+1,1:nj+1) = tmpx(1:2*ni+1:2,1:2*nj+1:2)
-  x_c = tmp
-
-  !--- yc
-     tmp(1:ni+1,1:nj+1) = tmpy(1:2*ni+1:2,1:2*nj+1:2)
-  y_c = tmp
+  !Example:
+  !print*,'ni,nj',ni,nj                       ! 1440        1161
+  !                                           ncores=2, layout=2,1
+  !print*,'is,ie,js,je',is,ie,js,je           !core1    1        1441           1        2323
+  !print*,'is,ie,js,je',is,ie,js,je           !core2 1441        2881           1        2323
+  !print*,'isc,iec,jsc,jec',isc,iec,jsc,jec   !core1    1         720           1        1161
+  !print*,'isc,iec,jsc,jec',isc,iec,jsc,jec   !core2  721        1440           1        1161
+  ! is=2*isc-1, ie=2*iec+1
+  ! js=2*jsc-1, je=2*jec+1
+  !
+  !We want to create the global lon and lat from grid data
+  !On each core, pick every other tmpx (or tmpy) in tmp
+  geolon(isc:iec+1,jsc:jec+1) = tmpx(is:ie:2,js:je:2)
+  geolat(isc:iec+1,jsc:jec+1) = tmpy(is:ie:2,js:je:2)
 
   !--- wet / depth
   allocate(depth(isc:iec,jsc:jec))
-       if ( .not. open_file(ocean_topog_fileobj, topog_file, "read", Domain)) then
-          call mpp_error(FATAL, 'set_ice_grid: error opening '//trim(topog_file))
-       endif
-       call get_variable_dimension_names(ocean_topog_fileobj, "depth", dim_names)
-       call register_axis(ocean_topog_fileobj, dim_names(1), "x")
-       call register_axis(ocean_topog_fileobj, dim_names(2), "y")
-       call register_field(ocean_topog_fileobj, "depth", "double", dim_names)
-       call read_data(ocean_topog_fileobj, 'depth', depth(isc:iec,jsc:jec))
-       call close_file(ocean_topog_fileobj)
-       
-     
-           where ( depth > 0.0 )
-              grid_wet = 1.0
-           elsewhere 
-              grid_wet = 0.0
-           end where
-    
-   geolon=x_c; geolat=y_c; wet=grid_wet
+  if ( .not. open_file(ocean_topog_fileobj, topog_file, "read", Domain)) then
+     call mpp_error(FATAL, 'set_ice_grid: error opening '//trim(topog_file))
+  endif
+  call get_variable_dimension_names(ocean_topog_fileobj, "depth", dim_names)
+  call register_axis(ocean_topog_fileobj, dim_names(1), "x")
+  call register_axis(ocean_topog_fileobj, dim_names(2), "y")
+  call register_field(ocean_topog_fileobj, "depth", "double", dim_names)
+  call read_data(ocean_topog_fileobj, 'depth', depth(isc:iec,jsc:jec))
+  call close_file(ocean_topog_fileobj)
+  where ( depth > 0.0 )
+    wet = 1.0
+  elsewhere
+    wet = 0.0
+  end where
+
+  !Global arrays that do not work for multi pe ocean and should not be used
+  !allocate(tmp(ni+1,nj+1))
+  !--- xc
+  !tmp(1:ni+1,1:nj+1) = tmpx(1:2*ni+1:2,1:2*nj+1:2)
+  !x_c = tmp
+  !--- yc
+  !tmp(1:ni+1,1:nj+1) = tmpy(1:2*ni+1:2,1:2*nj+1:2)
+  !y_c = tmp
+
+  !where ( depth > 0.0 )
+  !  grid_wet = 1.0
+  !elsewhere
+  !  grid_wet = 0.0
+  !end where
+  !geolon=x_c; geolat=y_c; wet=grid_wet
 
 end subroutine set_ocean_hgrid_arrays
 
