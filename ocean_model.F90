@@ -146,7 +146,7 @@ module ocean_model_mod
   use coupler_types_mod,only: coupler_2d_bc_type,coupler_1d_bc_type
   use coupler_types_mod,only: coupler_type_spawn,coupler_type_set_diags
 
-  use generic_coupler_fluxes,only: generic_coupler_fluxes_init, generic_coupler_fluxes_set_iob
+  use ocean_atm_chemical_fluxes_iob,only: ocean_atm_chemical_fluxes_iob_init, ocean_atm_chemical_fluxes_iob_set
   
 ! <CONTACT EMAIL="Tom.Knutson@noaa.gov">
 !   Tom Knutson
@@ -510,7 +510,7 @@ contains
        call coupler_type_set_diags(ocean_sfc%fields, "ocean_sfc", Ocean_sfc%axes(1:2), Ocean_state%ocean_time)
     end if
     if (do_nh3_atm_ocean_exchange .or. do_dms_atm_ocean_exchange) then
-       call generic_coupler_fluxes_init(Ocean_state%ocean_time,axt(1:2),is,ie,js,je,&
+       call ocean_atm_chemical_fluxes_iob_init(Ocean_state%ocean_time,axt(1:2),is,ie,js,je,&
                                         do_nh3_atm_ocean_exchange,do_dms_atm_ocean_exchange)         
     endif
      
@@ -697,7 +697,7 @@ contains
        !if (do_gflux_sst_obs) call get_sea_surface(Ocean_state%ocean_time, sst)
        !call mpp_clock_end(id_clock_overrides)
        !call mpp_clock_begin(id_clock_gfluxes)
-       call generic_coupler_fluxes_set_iob(Ocean_state%ocean_time, is, ie, js, je, sst, Ocean_state%mask, &
+       call ocean_atm_chemical_fluxes_iob_set(Ocean_state%ocean_time, is, ie, js, je, sst-tfreeze, Ocean_state%mask, &
                                            do_nh3_atm_ocean_exchange,do_dms_atm_ocean_exchange,&
                                            dms_surf,nh4_surf,ph_surf,salt_surf,& 
                                            ocean_sfc%fields,Ice_ocean_boundary%fluxes)
