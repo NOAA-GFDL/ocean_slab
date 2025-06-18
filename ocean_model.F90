@@ -246,7 +246,7 @@ character(len=128), parameter :: tagname = '$Name$'
      character(len=32) :: instance_name = ""   ! A name that can be used to identify
                                                ! this instance of an ocean model, for example
                                                ! in ensembles when writing messages.
-     integer :: stagger = BGRID_NE    ! The staggering relative to the tracer
+     integer :: stagger = AGRID    ! The staggering relative to the tracer
                                       ! points of the two velocity components.
                                       ! Valid entries include AGRID, BGRID_NE,
                                       ! CGRID_NE, BGRID_SW, and CGRID_SW, 
@@ -462,9 +462,12 @@ contains
               Ocean_sfc%v_surf (is:ie,js:je), &
               Ocean_sfc%sea_lev(is:ie,js:je), &
               Ocean_sfc%frazil (is:ie,js:je))
-    Ocean_sfc%sea_lev = 0.       
-    Ocean_sfc%s_surf  = mixed_layer_salin;
-
+    Ocean_sfc%t_surf(:,:)  = 0.0
+    Ocean_sfc%s_surf  = 0.0 !mixed_layer_salin;
+    Ocean_sfc%u_surf(:,:)  = 0.0
+    Ocean_sfc%v_surf(:,:)  = 0.0
+    Ocean_sfc%sea_lev = 0.0
+    Ocean_sfc%frazil(:,:)  = 0.0
 !  The call to get_sea_surface is commented out because get_sea_surface
 !  is also called in the sis ice model and it cannot put the fields on
 !  the correct domain decomposition for both the ocean and ice models
@@ -491,14 +494,11 @@ contains
        !For some reason the variable checksums read from restart do not match the ones calculated from data.
        !Bypass the checksum check feature till this issue is addressed in FMS.
        call read_restart(fileobj, ignore_checksum=.true.)
-    else
-!     Cold start ssts are 0C poleward of 65 deg lat and 28C at equator
+    elseif (.NOT. do_amip) then
+       !Cold start ssts are 0C poleward of 65 deg lat and 28C at equator
         Ocean_sfc%t_surf = 34*cos(pi*geo_lat/180.)**2 - 6. + Tfreeze
         if(uniform_init_t_surf > -100.0 ) Ocean_sfc%t_surf = Tfreeze + uniform_init_t_surf  
         where (Ocean_sfc%t_surf < Tfreeze) Ocean_sfc%t_surf = Tfreeze
-        Ocean_sfc%u_surf  = 0.
-        Ocean_sfc%v_surf  = 0.
-        Ocean_sfc%frazil  = 0.
     endif
 
 
