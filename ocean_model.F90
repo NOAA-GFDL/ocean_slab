@@ -342,11 +342,14 @@ character(len=128), parameter :: tagname = '$Name$'
   logical :: do_nh3_atm_ocean_exchange = .false. !use generic_coupler_flux mod for gas exchange
   logical :: do_dms_atm_ocean_exchange = .false. !use generic_coupler_flux mod for gas exchange
   logical :: sst_obs_is_kelvin = .false.
+
+  real :: sst_pert = 0. !< global temperature perturbation used for sensitivity experiments [degC]
+  
   namelist /ocean_model_nml/ mixed_layer_depth, mixed_layer_salin, layout, &
                              do_qflux_adj, do_restore_sst, do_restore_histsst,&
                              sst_restore_timescale, uniform_init_t_surf, do_amip, &
                              do_nh3_atm_ocean_exchange,do_dms_atm_ocean_exchange, &
-                             sst_obs_is_kelvin
+                             sst_obs_is_kelvin, sst_pert
 
 !-------- mpp domain2d types ---------
   type(FmsNetcdfDomainFile_t) :: restart_fileobj ! restart file object opened in ice_model_init
@@ -1089,7 +1092,9 @@ real ::  t_sw_freeze = -1.8
     call data_override('OCN', 'sst_obs', sst, time)
   endif
 ! Convert sst to C if it is in Kelvin
-  if(sst_obs_is_kelvin) sst = sst - Tfreeze 
+  if(sst_obs_is_kelvin) sst = sst - Tfreeze
+
+  if ( abs(sst_pert) > 0.0001 ) sst = sst + sst_pert
 
   !nh4_surf mol/m3
 
