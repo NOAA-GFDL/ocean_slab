@@ -305,6 +305,8 @@ character(len=128), parameter :: tagname = '$Name$'
      real, pointer, dimension(:,:) :: area_berg  !> This is here for compatibility and is unused
      real, pointer, dimension(:,:) :: mass_berg  !> This is here for compatibility and is unused
      real, pointer, dimension(:,:) :: stress_mag !> This is here for compatibility and is unused
+     real, dimension(:,:), pointer :: runoff_carbon   =>NULL() ! carbon flux of liquid runoff (kg/m2/s) 
+     real, dimension(:,:), pointer :: excess_salt   =>NULL() ! excess salt
 
   end type ice_ocean_boundary_type
 ! </PUBLICTYPE>
